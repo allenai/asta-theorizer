@@ -197,7 +197,7 @@ Theorizer can be run as a Python library, where the stages in the Theorizer pipe
 npx skills add allenai/asta-theorizer                                     # other agents: just the skill
 ```
 
-or open your agent in a clone of this repository, where it is picked up from `.claude/skills/`.  Then ask your agent to generate theories about your question, or invoke the skill directly: `/asta-theorizer:asta-theorizer` as a Claude Code plugin, `/asta-theorizer` otherwise.  [skills/asta-theorizer/setup.md](skills/asta-theorizer/setup.md) lists what it needs (Python 3.12+, uv, and a model key; a Mistral key and Asta sign-in for the default run).
+or open your agent in a clone of this repository, where it is picked up from `.claude/skills/`.  Then ask your agent to generate theories about your question, or invoke the skill directly with `/asta-theorizer`.  [skills/asta-theorizer/setup.md](skills/asta-theorizer/setup.md) lists what it needs (Python 3.12+, uv, and a model key; a Mistral key and Asta sign-in for the default run).
 
 **Getting started with a coding agent:** point your agent to the agent guide, [AGENTS.md](AGENTS.md), either in your clone of this repository, or here on GitHub.  The guide describes every stage, how the stages connect, and the rules a run must follow (such as saving everything in the run's own directory).  For example:
 ```
