@@ -1,4 +1,170 @@
 ---
 name: asta-theorizer
-description: Generate literature-grounded scientific theories with Theorizer.
+description: Generate literature-grounded scientific theories or hypotheses with Theorizer, from papers found with Paper Finder or Semantic Scholar, the user's own papers, a list of papers, or an author's work. Use when the user asks to generate theories or hypotheses about a research question, run or continue a Theorizer run, refine theories, score their novelty, discover variables a first pass missed, or check their Theorizer setup.
 ---
+
+# Theorizer
+
+Theorizer builds theories from papers: it plans a run from a research question, extracts evidence
+from each paper with a schema, and generates theories (laws with supporting evidence) from what it
+extracted. You run it through its Python library and work with the user on the results.
+
+**AGENTS.md is the library's guide.** Read it before the first run: it has every stage, how they
+connect, the rules a run must follow, and the workflows this skill draws on. Where it is:
+
+- installed as a plugin: `${CLAUDE_PLUGIN_ROOT}/AGENTS.md`
+- in a clone of the Theorizer repository: `AGENTS.md` at the repository root
+- otherwise: in the Theorizer checkout that [setup.md](setup.md) made
+
+Follow its Rule 0 throughout: one run, one new directory, and everything the run produces goes in it.
+
+## Setup
+
+If your environment says Theorizer is set up, skip setup. Otherwise, before the first run, follow
+[setup.md](setup.md). It checks what is installed and which keys are present, and says what to do
+about anything missing. Some gaps only narrow the choices (no Mistral key, no Asta sign-in); note
+them, because the plan has to say so.
+
+## The default run
+
+Offer this run unless the user asks for something else. Its steps: plan, show the plan and wait,
+find papers, fetch their full text, extract, generate theories, then check in.
+
+### 1. Plan
+
+Open a new run directory (`th.Config.init(project_dir=...)`) and run `th.Pipeline.plan_theory_query()`
+on the user's question as they wrote it, leaving out instructions meant for the run itself (how many
+papers, which models). Add only what they gave you:
+
+- a **theory shape** (an IF ... THEN rule, a threshold equation, a production rule) goes into the
+  question: Theorizer finds laws far more readily when it is told their shape;
+- a **focus** (a mechanism, a population, a gap to aim at) goes in as `mission_statement=`. Pass the
+  same mission statement to every stage that takes it (AGENTS.md, "Theory queries and mission
+  statements"); none carries it over from another.
+
+### 2. Show the plan, and wait
+
+Show the user:
+
+- the question as Theorizer will work from it (the plan's `theory_request_normalized`);
+- the paper source and how many papers: by default Paper Finder, with the plan's
+  `paper_search_query`, and 100 papers;
+- the models the library will use (`th.Config.DEFAULT_MODEL_PRIMARY` and
+  `th.Config.DEFAULT_MODEL_EXTRACTION` after `init()`);
+- any fallback setup left you with: without a Mistral key, papers are converted locally with
+  pymupdf4llm, which loses some equations, tables and figure text; without Asta sign-in, Paper
+  Finder is unavailable and the search uses Semantic Scholar or a web search instead.
+
+Then offer to change it: a focus, a theory shape, or the papers (another source, their own papers,
+papers that must be included, or papers that should be the whole corpus). Leave out what they have
+already settled.
+
+**Wait for a go-ahead** before going further. If they change something, plan again if the change
+affects the plan (a new focus or shape does), and show it again.
+
+### 3. Papers
+
+Find the papers (see [Paper sources](#paper-sources)), then fetch their full text:
+
+```python
+import json
+cands = json.load(open("<run>/papers/candidates-001-paperfinder.json"))["candidates"]
+found = th.Pipeline.fetch_papers(cands, max_papers=100)["papers"]
+```
+
+`fetch_papers()` takes candidates in order and keeps those that got full text; the source's order is
+its ranking, so fetch from the top. Theorizer extracts from full text only, so a paper without it is
+left out. If fewer than the target come back with full text, fetch the next candidates from the same
+list; if the list runs out, search again from another angle on the question and fetch from that.
+If the target still is not reached, go on with the papers that have full text, and say how many
+papers the theories rest on, out of the target. Never pad the corpus with abstract-only papers.
+
+### 4. Extract and generate
+
+Extract with the plan's schema, flatten the records, generate theories, and save them to the
+theory store: AGENTS.md Workflow 1, with the library's own defaults. Then:
+
+If your environment has a way to publish results, publish the paper list once the papers are fetched, the theories after every generation, and again after a novelty evaluation.
+
+### 5. Check in
+
+List the theories, one line each, and ask what the user wants next:
+
+- **Evaluate novelty**: `th.Evaluate.novelty(store)` with the run's theory store (AGENTS.md,
+  "Evaluating theories"). It scores the laws the generator rated new or somewhat new, against every
+  paper in the run. Report each scored law's verdict.
+- **Refine**: generate again from the same records, with the user's direction (a focus, a mechanism,
+  a kind of explanation, theories to set aside) in the mission statement and a new `save_as=`.
+  Nothing is extracted again.
+- **Discover variables** the first pass missed: AGENTS.md Workflow 2(a), then extract and generate
+  for each new schema, each with its own schema id and `save_as=`.
+- **Anything else** the library supports (below).
+
+After each, report what it produced and check in again.
+
+## Paper sources
+
+Which source to use, in order: what the user asks for; then the default your environment names, as a
+line such as `Theorizer paper source: Paper Finder, 100 papers`; then Paper Finder when the user is
+signed in to Asta; otherwise Semantic Scholar. Every source goes through `scripts/papers.py`
+(beside this file), which saves the candidates in the run directory, numbered, and prints the path:
+pass that file's `candidates` to `fetch_papers()`. Run the scripts with the Python Theorizer is
+installed in.
+
+- **Paper Finder** (needs Asta sign-in). Search with the plan's `paper_search_query`; this is the
+  mode Asta's own Theorizer uses:
+
+  ```bash
+  asta literature interactive "<paper_search_query>" --mode infer --timeout 600 -o <run>/papers/paperfinder-1.json
+  python scripts/papers.py paperfinder <run>/papers/paperfinder-1.json --run <run>
+  ```
+
+  If Paper Finder answers with a question or text and no papers, `papers.py paperfinder` prints its
+  answer: refine the query, or ask the user.
+- **The user's own files**: `th.PaperImport.import_papers(<folder, files or glob>)` instead of
+  `fetch_papers()` (AGENTS.md, "The stages"; the repository's `examples/02_BringYourOwnPapers.py` shows it whole). PDFs need Mistral OCR (`ocr="mistral"`);
+  without a Mistral key, convert them first and import the markdown:
+  `python scripts/papers.py convert <pdf folder> --run <run>`, then import `<run>/markdown/`.
+- **A list of papers** (DOIs, arXiv ids, Semantic Scholar ids, corpus ids, titles):
+  `python scripts/papers.py ids <item> ... --run <run>` (or `--from <file>`, one per line). It saves
+  what it found and lists what it could not: tell the user which ones.
+- **An author**, by name or Semantic Scholar author id, to generate theories that author might be
+  interested in: `python scripts/papers.py author "<name or id>" --run <run>`. If it exits with
+  status 2, several authors match: show the user the list and ask which one, then rerun with the id.
+  Use their papers as the corpus, or as the starting point for a wider search on the topics they
+  cover, whichever the user wants; ask if it is not clear.
+- **Semantic Scholar keyword search**, no sign-in needed:
+  `python scripts/papers.py s2-search "<short keyword query>" --run <run>` (`--open-access` keeps
+  papers with an open-access PDF; `--limit N`). Its keyword search wants a few words, not the plan's
+  full sentence.
+- **A web search by you**: find the papers, gather their titles or DOIs, then
+  `python scripts/papers.py ids ...`.
+
+**Without a Mistral key**, `fetch_papers()` cannot convert PDFs. Download the open-access PDFs,
+convert them locally and import them instead:
+
+```bash
+python scripts/papers.py download <run>/papers/candidates-<NNN>-<source>.json --run <run>
+python scripts/papers.py convert <run>/pdfs --run <run>
+```
+
+then `th.PaperImport.import_papers("<run>/markdown/")`. Publisher sites often refuse downloads;
+`download` lists the ones that failed. Apply the same rule as above: top up from further candidates,
+then report how many papers the theories rest on.
+
+## Long stages
+
+Fetching, extraction and generation can take a long time on 100 papers. Write each long stage as a
+script in the run directory and run it from there, in the background when you can, with its output
+going to a log file in the run directory. Tell the user it has started, then report progress from
+what the stages save (`th.Project.show()`), and the result when it ends. A run that stops part-way
+resumes: AGENTS.md, "Long runs resume after a crash".
+
+## Beyond the default run
+
+You can compose the stages as AGENTS.md documents them, when the user wants something the default run
+does not do: symbolic laws (Workflow 3), sweeping generation by output or inference type, improving
+the schema before extracting at scale (Workflow 2), picking up an earlier run (Workflow 4), or writing
+the records and theories yourself (Workflow 5). Say what you will run before you run it, and report
+what you ran. Theorizer runs each stage on its own models; never stand in for a stage yourself unless
+the user asks you to.
