@@ -72,13 +72,16 @@ def pf_paper(corpus_id, score):
     return {"corpusId": corpus_id, "title": "Paper " + str(corpus_id), "year": 2020, "relevanceScore": score}
 
 
-def test_paperfinder_keeps_file_order_and_top_n():
+def test_paperfinder_ranks_by_relevance_and_top_n():
     with tempfile.TemporaryDirectory() as tmp:
-        # Paper Finder's order is its ranking; a relevance score out of order must not re-sort it.
-        path = paperfinder_file(tmp, [pf_paper(5, 0.2), pf_paper(3, 0.9), pf_paper(8, 0.5), pf_paper(1, 0.1)])
-        found = papers.load_paperfinder(path, top=3)
-        assert [p["corpus_id"] for p in found] == ["5", "3", "8"], found
-        assert found[0] == {"corpus_id": "5", "title": "Paper 5", "year": 2020}, found[0]
+        # The asta CLI writes Paper Finder's papers in no particular order (it reads them from a
+        # dict of entities); the relevance score is the ranking. Unscored papers go last, in file order.
+        no_score = {"corpusId": 7, "title": "Paper 7", "year": 2020}
+        path = paperfinder_file(tmp, [pf_paper(5, 0.2), no_score, pf_paper(3, 0.9), pf_paper(8, 0.5), pf_paper(1, 0.1)])
+        found = papers.load_paperfinder(path)
+        assert [p["corpus_id"] for p in found] == ["3", "8", "5", "1", "7"], found
+        assert [p["corpus_id"] for p in papers.load_paperfinder(path, top=2)] == ["3", "8"]
+        assert found[0] == {"corpus_id": "3", "title": "Paper 3", "year": 2020}, found[0]
 
 
 def test_paperfinder_with_no_results_prints_the_narrative():
@@ -288,7 +291,7 @@ def test_convert_reports_a_bad_pdf_and_converts_the_rest():
 
 def main():
     print("TestSkillPapers.py")
-    tests = [test_paperfinder_keeps_file_order_and_top_n, test_paperfinder_with_no_results_prints_the_narrative,
+    tests = [test_paperfinder_ranks_by_relevance_and_top_n, test_paperfinder_with_no_results_prints_the_narrative,
              test_save_never_overwrites, test_ambiguous_author_exits_2_and_writes_nothing, test_author_id_skips_search,
              test_ids_reports_unresolved_and_saves_the_rest, test_ids_accepts_doi_urls, test_ids_with_nothing_resolved_fails,
              test_rate_limited_after_retries, test_api_key_header_sent_when_set, test_s2_search_open_access_filter_and_limit,

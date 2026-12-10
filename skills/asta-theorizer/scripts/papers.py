@@ -100,10 +100,13 @@ def with_corpus_id(found):
 # ── sources ──────────────────────────────────────────────────────────────
 
 def load_paperfinder(path, top=None):
-    """Paper Finder's results, in its order (that order is its ranking)."""
+    """Paper Finder's results, best first. The asta CLI writes them in no particular order (it reads
+    them from a dict of entities), so rank by relevanceScore; unscored papers go last."""
     with open(path) as f:
         result = json.load(f)
-    found = with_corpus_id(result.get("results") or [])
+    results = result.get("results") or []
+    ranked = sorted(results, key=lambda paper: -(paper.get("relevanceScore") or 0.0))    # stable: ties keep file order
+    found = with_corpus_id(ranked)
     if not found:
         raise NoResults(result.get("narrative") or "Paper Finder returned no papers.")
     return found[:top] if top else found
