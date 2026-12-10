@@ -88,6 +88,10 @@ candidates, adding to the same `found`. If the target still is not reached, go o
 that have full text, and say how many papers the theories rest on, out of the target. Never pad the
 corpus with abstract-only papers. Extract from all of `papers`, not just the last batch.
 
+A paper the run already holds is never fetched again, even one that failed or got metadata only. If
+fetching failed for a reason that is now fixed (a Mistral key that was refused, say), open a new run
+directory and fetch the same candidates there.
+
 ### 4. Extract and generate
 
 Extract with the plan's schema, flatten the records, generate theories, and save them to the
