@@ -35,6 +35,7 @@ TEST_FILES = [
     "TestPackaging.py",
     "TestSkillPackaging.py",
     "TestSkillCheck.py",
+    "TestSkillPapers.py",
     "test_mistral_ocr_error_logging.py",
 ]
 
