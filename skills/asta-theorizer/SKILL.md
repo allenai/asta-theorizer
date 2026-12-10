@@ -32,8 +32,11 @@ find papers, fetch their full text, extract, generate theories, then check in.
 
 ### 1. Plan
 
-Open a new run directory (`th.Config.init(project_dir=...)`) and run `th.Pipeline.plan_theory_query()`
-on the user's question as they wrote it, leaving out instructions meant for the run itself (how many
+Open a new run directory, `theorizer-runs/<name>/` under the current directory, with
+`th.Config.init(project_dir="theorizer-runs/<name>")`. Make the name from the question: about four
+lowercase words joined by hyphens, such as `sleep-loss-working-memory`. If that directory exists,
+add `-2`, `-3`, and so on; never reuse one. Later steps call this directory `<run>`. Then run
+`th.Pipeline.plan_theory_query()` on the user's question as they wrote it, leaving out instructions meant for the run itself (how many
 papers, which models). Add only what they gave you:
 
 - a **theory shape** (an IF ... THEN rule, a threshold equation, a production rule) goes into the
@@ -104,7 +107,7 @@ corpus with abstract-only papers. Extract from all of `papers`, not just the las
 
 A paper the run already holds is never fetched again, even one that failed or got metadata only. If
 fetching failed for a reason that is now fixed (a Mistral key that was refused, say), open a new run
-directory and fetch the same candidates there.
+directory (the same name with the next number) and fetch the same candidates there.
 
 ### 4. Extract and generate
 
