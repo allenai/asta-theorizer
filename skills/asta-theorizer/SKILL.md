@@ -48,13 +48,14 @@ Describe the run as its steps, in the order they will happen, quoting the plan w
 it:
 
 1. **Your question**: the question as the user wrote it, and the focus, if they gave one.
-2. **Finding papers**: the search text Theorizer wrote from the question (the plan's
-   `paper_search_query`) and where it goes. By default that is Paper Finder, Asta's search agent:
-   it reads the text as a description of what to find, not as keywords to match, runs several
-   searches over Semantic Scholar, has a model judge each paper it finds against the description,
-   and returns them ranked. For another source, say what it does with the text (Semantic Scholar
-   keyword search matches the words). Then the count: Theorizer takes papers from the top of the
-   ranking, keeps those whose full text it can get, and goes down the list until it has 100.
+2. **Finding papers**: the source and the exact request you will send it. By default that is
+   Paper Finder, Asta's search agent, with the request you write for it (see
+   [Paper sources](#paper-sources)): Paper Finder reads the request as a description of what to
+   find, not as keywords to match, runs several searches over Semantic Scholar, has a model judge
+   each paper it finds against the description, and returns them ranked. For another source, say
+   what it does with its query (Semantic Scholar keyword search matches the words). Then the
+   count: Theorizer takes papers from the top of the ranking, keeps those whose full text it can
+   get, and goes down the list until it has 100.
 3. **Reading the papers**: what Theorizer will pull out of each one (the plan's `extraction_query`)
    and the fields it records (the names in `extraction_schema`), and the model that does it
    (`th.Config.DEFAULT_MODEL_EXTRACTION` after `init()`).
@@ -139,11 +140,19 @@ pass that file's `candidates` to `fetch_papers()`. Paths to the scripts here are
 skill's directory; run them with the Python Theorizer is installed in (for example
 `.venv/bin/python <skill directory>/scripts/papers.py ...`).
 
-- **Paper Finder** (needs Asta sign-in). Search with the plan's `paper_search_query`; this is the
-  mode Asta's own Theorizer uses:
+- **Paper Finder** (needs Asta sign-in). Paper Finder takes a request in plain language, the way
+  a person asks for papers on its website, so write one rather than passing the plan's
+  `paper_search_query` (a keyword string written for Semantic Scholar's search). Write it from the
+  user's question and focus: one or two sentences beginning "Find papers", saying what the papers
+  should report, which is the evidence the theories will rest on (the plan's `extraction_query`
+  says what that is). Keep the question's specifics and context (the population, the measures,
+  the setting), add nothing the user did not ask about, and use no Boolean operators or keyword
+  lists. For example, for "Why does sleep loss impair working memory in healthy adults?":
+  `Find papers that measure how sleep deprivation or sleep restriction affects working memory
+  performance in healthy adults.` Use the same mode Asta's own Theorizer uses:
 
   ```bash
-  asta literature interactive "<paper_search_query>" --mode infer --timeout 600 -o <run>/papers/paperfinder-1.json
+  asta literature interactive "<your request>" --mode infer --timeout 600 -o <run>/papers/paperfinder-1.json
   python scripts/papers.py paperfinder <run>/papers/paperfinder-1.json --run <run>
   ```
 
