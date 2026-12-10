@@ -190,6 +190,15 @@ Both are described in [AGENTS.md](AGENTS.md).
 
 Theorizer can be run as a Python library, where the stages in the Theorizer pipeline (e.g. generating an extraction schema, extracting information from papers, synthesizing theories, and so forth) are all abstracted to different functions that can be orchestrated either in your own code, or by a coding agent.  For coding agents (like Claude Code), we supply a number of [example workflows](examples/README.md) that show how to string the pipeline together to go from a user's theory query all the way to a list of generated theories that have been exported in your preferred format.  One of the other benefits of running Theorizer with an agent is that you can tweak the workflow to your liking: manually inspect or modify the extraction schema, add more (or fewer) papers, generate large numbers of theories, cluster batches of theories to find those that particularly speak to your needs, and so forth -- all within your coding agent interface.
 
+**The `asta-theorizer` skill:** for Claude Code and other coding agents that read skills, this repository includes a skill that runs Theorizer with you: it plans the run from your question, shows you the plan before starting, finds papers (with [Asta Paper Finder](https://asta.allen.ai/discover?redirect_from=paper-finder), Semantic Scholar, your own files, a list of papers, or an author's work), generates theories, and then lets you refine them, score their novelty, or look for variables the first pass missed.  Install it any one of these ways:
+
+```
+/plugin install asta-theorizer --marketplace allenai/asta-theorizer      # in Claude Code
+npx skills add allenai/asta-theorizer                                     # other agents: just the skill
+```
+
+or open your agent in a clone of this repository, where it is picked up from `.claude/skills/`.  Then ask your agent to generate theories about your question, or invoke the skill directly: `/asta-theorizer:asta-theorizer` as a Claude Code plugin, `/asta-theorizer` otherwise.  [skills/asta-theorizer/setup.md](skills/asta-theorizer/setup.md) lists what it needs (Python 3.12+, uv, and a model key; a Mistral key and Asta sign-in for the default run).
+
 **Getting started with a coding agent:** point your agent to the agent guide, [AGENTS.md](AGENTS.md), either in your clone of this repository, or here on GitHub.  The guide describes every stage, how the stages connect, and the rules a run must follow (such as saving everything in the run's own directory).  For example:
 ```
 Read AGENTS.md.  Then generate theories about how VIP interneurons control gain in
