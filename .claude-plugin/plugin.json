@@ -1,0 +1,11 @@
+{
+  "name": "asta-theorizer",
+  "version": "0.2.1",
+  "description": "Generate literature-grounded scientific theories with Theorizer: find papers, extract evidence, generate theories, and refine them with you.",
+  "author": {
+    "name": "Allen Institute for AI"
+  },
+  "repository": "https://github.com/allenai/asta-theorizer",
+  "license": "Apache-2.0",
+  "keywords": ["scientific-discovery", "theory-generation", "literature", "semantic-scholar"]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "asta-theorizer",
+  "owner": {
+    "name": "Allen Institute for AI"
+  },
+  "metadata": {
+    "description": "Theorizer for coding agents"
+  },
+  "plugins": [
+    {
+      "name": "asta-theorizer",
+      "source": "./",
+      "description": "Generate literature-grounded scientific theories with Theorizer: find papers, extract evidence, generate theories, and refine them with you.",
+      "version": "0.2.1",
+      "author": {
+        "name": "Allen Institute for AI"
+      },
+      "repository": "https://github.com/allenai/asta-theorizer",
+      "license": "Apache-2.0"
+    }
+  ]
+}
