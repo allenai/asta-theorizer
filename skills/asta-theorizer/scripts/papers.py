@@ -126,7 +126,7 @@ def author_papers(name_or_id, limit, sleep=time.sleep):
 
 def as_paper_id(item):
     """A batch-endpoint id for an item, or None when the item is a title."""
-    text = item.strip()
+    text = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", item.strip(), flags=re.IGNORECASE)
     if text.upper().startswith(ID_PREFIXES):
         prefix, rest = text.split(":", 1)
         return ("CorpusId" if prefix.upper() == "CORPUSID" else prefix.upper()) + ":" + rest.strip()
@@ -220,15 +220,20 @@ def convert(pdf_dir, run_dir):
     import pymupdf4llm
     folder = pathlib.Path(run_dir) / "markdown"
     folder.mkdir(parents=True, exist_ok=True)
-    written, kept = [], []
+    written, kept, failed = [], [], []
     for pdf in sorted(pathlib.Path(pdf_dir).glob("*.pdf")):
         target = folder / (pdf.stem + ".md")
         if target.exists():
             kept.append(target)
             continue
-        target.write_text(pymupdf4llm.to_markdown(str(pdf)))
+        try:
+            text = pymupdf4llm.to_markdown(str(pdf))
+        except Exception as e:   # one unreadable PDF must not stop the rest
+            failed.append((pdf.name, str(e) or type(e).__name__))
+            continue
+        target.write_text(text)
         written.append(target)
-    return written, kept
+    return written, kept, failed
 
 
 # ── command line ─────────────────────────────────────────────────────────
@@ -300,12 +305,15 @@ def main(argv=None, sleep=time.sleep):
             return 0 if saved else 1
         elif args.command == "convert":
             try:
-                written, kept = convert(args.pdf_dir, args.run)
+                written, kept, failed = convert(args.pdf_dir, args.run)
             except ImportError:
-                print("Local conversion needs pymupdf4llm: pip install pymupdf4llm (AGPL licence).")
+                print("Local conversion needs pymupdf4llm: uv pip install pymupdf4llm (AGPL licence).")
                 return 1
             print("Converted " + str(len(written)) + " PDF(s) to " + str(pathlib.Path(args.run) / "markdown")
                   + ("; kept " + str(len(kept)) + " already converted" if kept else ""))
+            for name, why in failed:
+                print("  could not convert " + name + ": " + why)
+            return 0 if (written or kept) else 1
     except AmbiguousAuthor as e:
         print("Several Semantic Scholar authors match; rerun with the author id:")
         for m in e.matches:

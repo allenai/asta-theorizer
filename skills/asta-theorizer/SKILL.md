@@ -68,16 +68,25 @@ Find the papers (see [Paper sources](#paper-sources)), then fetch their full tex
 
 ```python
 import json
+target = 100
 cands = json.load(open("<run>/papers/candidates-001-paperfinder.json"))["candidates"]
-found = th.Pipeline.fetch_papers(cands, max_papers=100)["papers"]
+found, used = {}, 0
+while (len(found) < target) and (used < len(cands)):
+    batch = cands[used:used + (target - len(found))]
+    used += len(batch)
+    for paper in th.Pipeline.fetch_papers(batch)["papers"]:
+        found.setdefault(paper["paper_id"], paper)    # a paper already fetched is returned again; keep one
+papers = list(found.values())
 ```
 
-`fetch_papers()` takes candidates in order and keeps those that got full text; the source's order is
-its ranking, so fetch from the top. Theorizer extracts from full text only, so a paper without it is
-left out. If fewer than the target come back with full text, fetch the next candidates from the same
-list; if the list runs out, search again from another angle on the question and fetch from that.
-If the target still is not reached, go on with the papers that have full text, and say how many
-papers the theories rest on, out of the target. Never pad the corpus with abstract-only papers.
+`fetch_papers()` fetches every candidate it is given and returns only those that got full text, so
+with paywalled papers it usually returns fewer than it was given: that is why the loop tops up from
+further down the list. The list's order is its ranking, so take candidates from the top. Theorizer
+extracts from full text only, so a paper without it is left out. If the list runs out before the
+target, search again from another angle on the question and run the same loop over the new
+candidates, adding to the same `found`. If the target still is not reached, go on with the papers
+that have full text, and say how many papers the theories rest on, out of the target. Never pad the
+corpus with abstract-only papers. Extract from all of `papers`, not just the last batch.
 
 ### 4. Extract and generate
 
@@ -90,14 +99,15 @@ If your environment has a way to publish results, publish the paper list once th
 
 List the theories, one line each, and ask what the user wants next:
 
-- **Evaluate novelty**: `th.Evaluate.novelty(store)` with the run's theory store (AGENTS.md,
-  "Evaluating theories"). It scores the laws the generator rated new or somewhat new, against every
+- **Evaluate novelty**: `th.Evaluate.novelty(store)`, with `store` loaded from the run's
+  `theorystore.json`. It scores the laws the generator rated new or somewhat new, against every
   paper in the run. Report each scored law's verdict.
 - **Refine**: generate again from the same records, with the user's direction (a focus, a mechanism,
-  a kind of explanation, theories to set aside) in the mission statement and a new `save_as=`.
-  Nothing is extracted again.
+  a kind of explanation, theories to set aside) in the mission statement and a new `save_as=`,
+  then `to_theorystore()` so the new theories join the run's theory store. Nothing is extracted again.
 - **Discover variables** the first pass missed: AGENTS.md Workflow 2(a), then extract and generate
-  for each new schema, each with its own schema id and `save_as=`.
+  for each new schema, each with its own schema id and `save_as=`, and `to_theorystore()` after
+  each generation.
 - **Anything else** the library supports (below).
 
 After each, report what it produced and check in again.
@@ -108,8 +118,9 @@ Which source to use, in order: what the user asks for; then the default your env
 line such as `Theorizer paper source: Paper Finder, 100 papers`; then Paper Finder when the user is
 signed in to Asta; otherwise Semantic Scholar. Every source goes through `scripts/papers.py`
 (beside this file), which saves the candidates in the run directory, numbered, and prints the path:
-pass that file's `candidates` to `fetch_papers()`. Run the scripts with the Python Theorizer is
-installed in.
+pass that file's `candidates` to `fetch_papers()`. Paths to the scripts here are relative to this
+skill's directory; run them with the Python Theorizer is installed in (for example
+`.venv/bin/python <skill directory>/scripts/papers.py ...`).
 
 - **Paper Finder** (needs Asta sign-in). Search with the plan's `paper_search_query`; this is the
   mode Asta's own Theorizer uses:

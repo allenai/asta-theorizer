@@ -27,7 +27,8 @@ def write(path, text):
 
 def stub(bindir, name, exit_code):
     path = os.path.join(bindir, name)
-    write(path, "#!/bin/sh\nexit " + str(exit_code) + "\n")
+    script = exit_code if isinstance(exit_code, str) else "exit " + str(exit_code) + "\n"
+    write(path, "#!/bin/sh\n" + script)
     os.chmod(path, 0o755)
 
 
@@ -87,6 +88,13 @@ def test_asta_login_detected_by_print_token_exit_code():
     assert report["asta"] == {"installed": True, "signed_in": True, "via": "login"}, report
 
 
+def test_asta_sign_in_check_refreshes_the_token():
+    # A stored but expired token prints fine without --refresh; only a refresh proves Paper Finder will accept it.
+    only_with_refresh = 'for a in "$@"; do [ "$a" = "--refresh" ] && exit 1; done\nexit 0\n'
+    report, _, _ = Sandbox().run(stubs={"asta": only_with_refresh})
+    assert report["asta"] == {"installed": True, "signed_in": False, "via": None}, report
+
+
 def test_asta_installed_but_not_signed_in():
     report, _, _ = Sandbox().run(stubs={"asta": 1})
     assert report["asta"] == {"installed": True, "signed_in": False, "via": None}, report
@@ -115,6 +123,7 @@ def main():
     print("TestSkillCheck.py")
     tests = [test_no_model_access_fails, test_openai_key_in_environment, test_key_only_in_config_file_counts_and_is_not_printed,
              test_litellm_needs_both_variables, test_asta_token_counts_as_signed_in, test_asta_login_detected_by_print_token_exit_code,
+             test_asta_sign_in_check_refreshes_the_token,
              test_asta_installed_but_not_signed_in, test_asta_missing, test_s2_key_from_file_in_working_directory, test_mistral_and_tools]
     for test in tests:
         test()

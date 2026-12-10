@@ -133,6 +133,15 @@ def test_ids_reports_unresolved_and_saves_the_rest():
 
 
 @responses.activate
+def test_ids_accepts_doi_urls():
+    responses.post(S2 + "/paper/batch", json=[{"corpusId": 4, "title": "D", "year": 2022}, {"corpusId": 5, "title": "E", "year": 2023}])
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out = cli(["ids", "https://doi.org/10.1/abc", "doi.org/10.1/def", "--run", tmp])
+        assert code == 0, out
+        assert json.loads(responses.calls[0].request.body)["ids"] == ["DOI:10.1/abc", "DOI:10.1/def"]
+
+
+@responses.activate
 def test_ids_with_nothing_resolved_fails():
     responses.get(S2 + "/paper/search/match", status=404, json={"error": "Title match not found"})
     with tempfile.TemporaryDirectory() as tmp:
@@ -222,14 +231,38 @@ def test_convert_writes_markdown_and_never_overwrites():
             sys.modules["pymupdf4llm"] = saved
 
 
+def test_convert_reports_a_bad_pdf_and_converts_the_rest():
+    def to_markdown(path):
+        if path.endswith("bad.pdf"):
+            raise RuntimeError("cannot open broken document")
+        return "# " + os.path.basename(path)
+    saved = sys.modules.get("pymupdf4llm")
+    sys.modules["pymupdf4llm"] = types.SimpleNamespace(to_markdown=to_markdown)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdfs = os.path.join(tmp, "in")
+            os.makedirs(pdfs)
+            for name in ("a.pdf", "bad.pdf", "c.pdf"):
+                open(os.path.join(pdfs, name), "wb").close()
+            code, out = cli(["convert", pdfs, "--run", tmp])
+            assert code == 0, out
+            assert sorted(os.listdir(os.path.join(tmp, "markdown"))) == ["a.md", "c.md"]
+            assert ("bad.pdf" in out) and ("cannot open broken document" in out), out
+    finally:
+        sys.modules.pop("pymupdf4llm")
+        if saved is not None:
+            sys.modules["pymupdf4llm"] = saved
+
+
 def main():
     print("TestSkillPapers.py")
     tests = [test_paperfinder_keeps_file_order_and_top_n, test_paperfinder_with_no_results_prints_the_narrative,
              test_save_never_overwrites, test_ambiguous_author_exits_2_and_writes_nothing, test_author_id_skips_search,
-             test_ids_reports_unresolved_and_saves_the_rest, test_ids_with_nothing_resolved_fails,
+             test_ids_reports_unresolved_and_saves_the_rest, test_ids_accepts_doi_urls, test_ids_with_nothing_resolved_fails,
              test_rate_limited_after_retries, test_api_key_header_sent_when_set, test_s2_search_open_access_filter_and_limit,
              test_download_saves_pdfs_and_reports_failures, test_convert_without_pymupdf4llm_says_how_to_install,
-             test_convert_writes_markdown_and_never_overwrites]
+             test_convert_writes_markdown_and_never_overwrites,
+             test_convert_reports_a_bad_pdf_and_converts_the_rest]
     for test in tests:
         test()
         print("  " + test.__name__ + ": OK")

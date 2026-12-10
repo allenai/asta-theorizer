@@ -193,7 +193,9 @@ Theorizer can be run as a Python library, where the stages in the Theorizer pipe
 **The `asta-theorizer` skill:** for Claude Code and other coding agents that read skills, this repository includes a skill that runs Theorizer with you: it plans the run from your question, shows you the plan before starting, finds papers (with [Asta Paper Finder](https://asta.allen.ai/discover?redirect_from=paper-finder), Semantic Scholar, your own files, a list of papers, or an author's work), generates theories, and then lets you refine them, score their novelty, or look for variables the first pass missed.  Install it any one of these ways:
 
 ```
-/plugin install asta-theorizer --marketplace allenai/asta-theorizer      # in Claude Code
+/plugin install asta-theorizer --marketplace allenai/asta-theorizer      # in Claude Code 2.1.275 or later
+/plugin marketplace add allenai/asta-theorizer                           # in older Claude Code: these two lines
+/plugin install asta-theorizer
 npx skills add allenai/asta-theorizer                                     # other agents: just the skill
 ```
 

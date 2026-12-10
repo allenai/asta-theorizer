@@ -3,10 +3,13 @@
 Run the check first. It reports everything in one pass, and never prints a key:
 
 ```bash
-python scripts/check.py
+python3 <skill directory>/scripts/check.py
 ```
 
 (`scripts/check.py` is beside this file.) It exits with status 0 when the required items are present.
+It checks Theorizer in the Python that runs it: once Theorizer is installed in a virtual
+environment, run the check with that environment's Python (`.venv/bin/python …/check.py`), or it
+will report Theorizer as missing.
 Then deal with what it reports, in this order. Never ask the user to paste a key into the chat, where
 it would stay in the transcript.
 
@@ -14,8 +17,8 @@ it would stay in the transcript.
 
 - **Python 3.12 or later, and uv.** If uv is missing, point the user to
   https://docs.astral.sh/uv/getting-started/installation/.
-- **Theorizer.** Install it into a virtual environment the user agrees to (a new one in the working
-  directory is a good default):
+- **Theorizer.** Install it into a virtual environment the user agrees to; a new one in the working
+  directory is a good default (`uv venv --python 3.13 .venv`, then `uv pip install` installs into it):
   - installed as a plugin: `uv pip install "${CLAUDE_PLUGIN_ROOT}"`. That is the copy of Theorizer
     this skill came with, so the two match.
   - in a clone of the Theorizer repository: `uv pip install -e .` from the clone.

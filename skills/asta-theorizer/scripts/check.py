@@ -77,7 +77,7 @@ def asta():
     if env("ASTA_TOKEN"):
         return {"installed": True, "signed_in": True, "via": "ASTA_TOKEN"}
     try:
-        done = subprocess.run(["asta", "auth", "print-token", "--raw"], stdout=subprocess.DEVNULL,
+        done = subprocess.run(["asta", "auth", "print-token", "--raw", "--refresh"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=30)
         signed_in = done.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
