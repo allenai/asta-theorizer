@@ -22,8 +22,8 @@ Follow its Rule 0 throughout: one run, one new directory, and everything the run
 
 If your environment says Theorizer is set up, skip setup. Otherwise, before the first run, follow
 [setup.md](setup.md). It checks what is installed and which keys are present, and says what to do
-about anything missing. Some gaps only narrow the choices (no Mistral key, no Asta sign-in); note
-them, because the plan has to say so.
+about anything missing. Some gaps only narrow the choices (no Mistral key, no Asta sign-in) or slow
+the run (no Semantic Scholar key); note them, because the plan has to say so.
 
 ## The default run
 
@@ -71,6 +71,11 @@ Put any fallback that setup left you with in the step it changes: without Asta s
 is unavailable and the search uses Semantic Scholar or a web search instead (step 2); without a
 Mistral key, papers are converted locally with pymupdf4llm, which loses some equations, tables and
 figure text (step 3).
+
+Without a Semantic Scholar key, say so here too, as a suggestion: Semantic Scholar allows about one
+request a second without a key, so finding and fetching papers is slow and some requests are
+refused. The user can request a free key at https://www.semanticscholar.org/product/api#api-key-form
+and set it as setup.md says (never in the chat), before the run starts; or start without it.
 
 Then offer to change it: a focus, a theory shape, or the papers (another source, their own papers,
 papers that must be included, or papers that should be the whole corpus). Leave out what they have
