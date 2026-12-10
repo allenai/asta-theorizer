@@ -44,16 +44,29 @@ papers, which models). Add only what they gave you:
 
 ### 2. Show the plan, and wait
 
-Show the user:
+Describe the run as its steps, in the order they will happen, quoting the plan where a step uses
+it:
 
-- the question as Theorizer will work from it (the plan's `theory_request_normalized`);
-- the paper source and how many papers: by default Paper Finder, with the plan's
-  `paper_search_query`, and 100 papers;
-- the models the library will use (`th.Config.DEFAULT_MODEL_PRIMARY` and
-  `th.Config.DEFAULT_MODEL_EXTRACTION` after `init()`);
-- any fallback setup left you with: without a Mistral key, papers are converted locally with
-  pymupdf4llm, which loses some equations, tables and figure text; without Asta sign-in, Paper
-  Finder is unavailable and the search uses Semantic Scholar or a web search instead.
+1. **Your question**: the question as the user wrote it, and the focus, if they gave one.
+2. **Finding papers**: the search text Theorizer wrote from the question (the plan's
+   `paper_search_query`) and where it goes. By default that is Paper Finder, Asta's search agent:
+   it reads the text as a description of what to find, not as keywords to match, runs several
+   searches over Semantic Scholar, has a model judge each paper it finds against the description,
+   and returns them ranked. For another source, say what it does with the text (Semantic Scholar
+   keyword search matches the words). Then the count: Theorizer takes papers from the top of the
+   ranking, keeps those whose full text it can get, and goes down the list until it has 100.
+3. **Reading the papers**: what Theorizer will pull out of each one (the plan's `extraction_query`)
+   and the fields it records (the names in `extraction_schema`), and the model that does it
+   (`th.Config.DEFAULT_MODEL_EXTRACTION` after `init()`).
+4. **Writing theories**: the wording Theorizer writes theories from (the plan's
+   `theory_request_normalized`), with one line saying it is the user's question put in the form its
+   prompts expect, not a change of meaning; and the model (`th.Config.DEFAULT_MODEL_PRIMARY`).
+5. **Then**: the results are published if your environment can, and you check in about next steps.
+
+Put any fallback that setup left you with in the step it changes: without Asta sign-in, Paper Finder
+is unavailable and the search uses Semantic Scholar or a web search instead (step 2); without a
+Mistral key, papers are converted locally with pymupdf4llm, which loses some equations, tables and
+figure text (step 3).
 
 Then offer to change it: a focus, a theory shape, or the papers (another source, their own papers,
 papers that must be included, or papers that should be the whole corpus). Leave out what they have
