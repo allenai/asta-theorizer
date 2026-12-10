@@ -194,6 +194,38 @@ def test_download_saves_pdfs_and_reports_failures():
         assert ("2" in out) and ("3" in out) and ("not a PDF" in out) and ("no open-access PDF" in out), out
 
 
+@responses.activate
+def test_s2_search_asks_for_300_candidates_by_default():
+    # Many papers have no open-access full text, so a 100-paper target needs more candidates than that.
+    page = [{"corpusId": i, "title": str(i), "year": None} for i in range(100)]
+    responses.get(S2 + "/paper/search", json={"total": 1000, "data": page})
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out = cli(["s2-search", "q", "--run", tmp])
+        assert code == 0, out
+        assert (len(latest_candidates(tmp)["candidates"]) == 300) and (len(responses.calls) == 3), len(responses.calls)
+
+
+@responses.activate
+def test_author_asks_for_300_papers_by_default():
+    responses.get(S2 + "/author/123/papers", json={"data": [{"corpusId": 7, "title": "T", "year": 2019}]})
+    with tempfile.TemporaryDirectory() as tmp:
+        cli(["author", "123", "--run", tmp])
+        assert responses.calls[0].request.params["limit"] == "300", responses.calls[0].request.params
+
+
+@responses.activate
+def test_ids_sends_batches_of_at_most_500():
+    def batch(request):
+        ids = json.loads(request.body)["ids"]
+        assert len(ids) <= 500, len(ids)
+        return (200, {}, json.dumps([{"corpusId": int(i.split("/")[-1]), "title": i, "year": None} for i in ids]))
+    responses.add_callback(responses.POST, S2 + "/paper/batch", callback=batch)
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out = cli(["ids"] + ["10.1/" + str(i) for i in range(501)] + ["--run", tmp])
+        assert code == 0, out
+        assert (len(responses.calls) == 2) and (len(latest_candidates(tmp)["candidates"]) == 501), len(responses.calls)
+
+
 def test_convert_without_pymupdf4llm_says_how_to_install():
     saved = sys.modules.get("pymupdf4llm")
     sys.modules["pymupdf4llm"] = None   # makes `import pymupdf4llm` raise ImportError
@@ -260,6 +292,8 @@ def main():
              test_save_never_overwrites, test_ambiguous_author_exits_2_and_writes_nothing, test_author_id_skips_search,
              test_ids_reports_unresolved_and_saves_the_rest, test_ids_accepts_doi_urls, test_ids_with_nothing_resolved_fails,
              test_rate_limited_after_retries, test_api_key_header_sent_when_set, test_s2_search_open_access_filter_and_limit,
+             test_s2_search_asks_for_300_candidates_by_default, test_author_asks_for_300_papers_by_default,
+             test_ids_sends_batches_of_at_most_500,
              test_download_saves_pdfs_and_reports_failures, test_convert_without_pymupdf4llm_says_how_to_install,
              test_convert_writes_markdown_and_never_overwrites,
              test_convert_reports_a_bad_pdf_and_converts_the_rest]

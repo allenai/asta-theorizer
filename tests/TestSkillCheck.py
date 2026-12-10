@@ -41,6 +41,15 @@ class Sandbox:
         for d in (self.home, self.cwd, self.bin):
             os.makedirs(d)
 
+    def fake_theorizer(self, version=None):
+        # A `theorizer` package (and, with a version, its metadata) ahead of the real one on PYTHONPATH.
+        root = os.path.join(self.tmp.name, "fakeroot")
+        write(os.path.join(root, "theorizer", "__init__.py"), "")
+        if version:
+            write(os.path.join(root, "asta_theorizer-" + version + ".dist-info", "METADATA"),
+                  "Metadata-Version: 2.1\nName: asta-theorizer\nVersion: " + version + "\n")
+        return root
+
     def run(self, env=None, stubs=None, json_output=True):
         for name, code in (stubs or {}).items():
             stub(self.bin, name, code)
@@ -112,6 +121,24 @@ def test_s2_key_from_file_in_working_directory():
     assert report["semantic_scholar_key"] == {"present": True, "source": "file"}, report
 
 
+def test_reports_a_version_other_than_the_skills():
+    box = Sandbox()
+    root = box.fake_theorizer(version="0.1.9")
+    report, _, _ = box.run(env={"PYTHONPATH": root})
+    assert report["theorizer"]["version"] == "0.1.9" and report["theorizer"]["matches"] is False, report
+    _, _, text = box.run(env={"PYTHONPATH": root}, json_output=False)
+    assert "0.1.9" in text and "written for" in text, text
+
+
+def test_key_file_in_the_theorizer_checkout_counts():
+    # Config.find_key_file() also looks in the checkout Theorizer runs from.
+    box = Sandbox()
+    root = box.fake_theorizer()
+    write(os.path.join(root, "api_keys.donotcommit.json"), '{"openai": "sk-x"}')
+    report, _, _ = box.run(env={"PYTHONPATH": root})
+    assert report["model_access"] == {"kind": "openai", "source": "file"}, report
+
+
 def test_mistral_and_tools():
     report, _, _ = Sandbox().run(env={"MISTRAL_API_KEY": "m"}, stubs={"uv": 0, "git": 0})
     assert report["mistral"] == {"present": True, "source": "environment"}, report
@@ -124,7 +151,8 @@ def main():
     tests = [test_no_model_access_fails, test_openai_key_in_environment, test_key_only_in_config_file_counts_and_is_not_printed,
              test_litellm_needs_both_variables, test_asta_token_counts_as_signed_in, test_asta_login_detected_by_print_token_exit_code,
              test_asta_sign_in_check_refreshes_the_token,
-             test_asta_installed_but_not_signed_in, test_asta_missing, test_s2_key_from_file_in_working_directory, test_mistral_and_tools]
+             test_asta_installed_but_not_signed_in, test_asta_missing, test_s2_key_from_file_in_working_directory,
+             test_reports_a_version_other_than_the_skills, test_key_file_in_the_theorizer_checkout_counts, test_mistral_and_tools]
     for test in tests:
         test()
         print("  " + test.__name__ + ": OK")

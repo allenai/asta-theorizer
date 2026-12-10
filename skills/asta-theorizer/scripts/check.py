@@ -18,12 +18,23 @@ import shutil
 import subprocess
 import sys
 
+# The Theorizer version this skill was written for (kept equal to pyproject.toml by a test).
+SKILL_VERSION = "0.2.1"
 KEY_FILE = "api_keys.donotcommit.json"
 S2_KEY_FILE = "s2_key.donotcommit.txt"
 
 
 def key_dirs():
-    return [os.getcwd(), os.path.join(os.path.expanduser("~"), ".config", "asta")]
+    # Config.find_key_file()'s order: the working directory, ~/.config/asta, then the checkout (or
+    # installed package) Theorizer runs from, and its engine's src/.
+    dirs = [os.getcwd(), os.path.join(os.path.expanduser("~"), ".config", "asta")]
+    spec = importlib.util.find_spec("theorizer")
+    if spec is not None and spec.origin:
+        package_dir = os.path.dirname(os.path.abspath(spec.origin))
+        repo_root = os.path.dirname(package_dir)
+        engine_src = os.path.join(package_dir, "_engine", "src")
+        dirs += [repo_root, engine_src if os.path.isdir(engine_src) else os.path.join(repo_root, "src")]
+    return dirs
 
 
 def file_keys():
@@ -87,12 +98,12 @@ def asta():
 
 def theorizer():
     if importlib.util.find_spec("theorizer") is None:
-        return {"installed": False, "version": None}
+        return {"installed": False, "version": None, "expected": SKILL_VERSION, "matches": False}
     try:
         version = importlib.metadata.version("asta-theorizer")
     except importlib.metadata.PackageNotFoundError:
         version = None
-    return {"installed": True, "version": version}
+    return {"installed": True, "version": version, "expected": SKILL_VERSION, "matches": version == SKILL_VERSION}
 
 
 def collect():
@@ -125,7 +136,10 @@ def lines(report):
     out = [
         "Python " + py["version"] + (": ok" if py["ok"] else ": too old (Theorizer needs 3.12 or later)"),
         "uv: " + ("found" if report["uv"] else "missing (needed to install Theorizer)"),
-        "Theorizer: " + ("installed, " + str(th["version"]) if th["installed"] else "not installed"),
+        "Theorizer: " + (("installed, " + str(th["version"])) if th["matches"]
+                         else ("installed, " + str(th["version"]) + ", but this skill was written for " + th["expected"]
+                               + " (its AGENTS.md may not match; install " + th["expected"] + ")") if th["installed"]
+                         else "not installed"),
         "Model access: " + (model["kind"] + where(model) if model["kind"]
                             else "missing (set OPENAI_API_KEY or ANTHROPIC_API_KEY, or LITELLM_BASE_URL and LITELLM_USER_KEY)"),
         "Mistral key: " + ("present" + where(report["mistral"]) if report["mistral"]["present"]

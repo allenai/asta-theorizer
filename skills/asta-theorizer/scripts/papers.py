@@ -31,6 +31,8 @@ import requests
 S2 = "https://api.semanticscholar.org/graph/v1"
 PAPER_FIELDS = "title,year,corpusId"
 BACKOFF_SECONDS = (1, 2, 4, 8, 16)
+BATCH_SIZE = 500   # the most ids /paper/batch takes in one request
+DEFAULT_CANDIDATES = 300   # many papers have no open-access full text, so ask for more than a 100-paper target
 ID_PREFIXES = ("DOI:", "ARXIV:", "CORPUSID:", "PMID:", "PMCID:", "MAG:", "ACL:", "URL:")
 
 
@@ -68,6 +70,17 @@ def s2_request(method, path, params=None, body=None, sleep=time.sleep):
         raise RateLimited(path)
     response.raise_for_status()
     return response
+
+
+def s2_batch(ids, fields, sleep=time.sleep):
+    """/paper/batch for any number of ids, in requests of at most BATCH_SIZE; one result (or None) per id."""
+    found = []
+    for start in range(0, len(ids), BATCH_SIZE):
+        chunk = ids[start:start + BATCH_SIZE]
+        response = s2_request("POST", "/paper/batch", params={"fields": fields}, body={"ids": chunk}, sleep=sleep)
+        response.raise_for_status()
+        found += response.json()
+    return found
 
 
 def s2_get(path, params, sleep=time.sleep):
@@ -143,10 +156,7 @@ def resolve_ids(items, sleep=time.sleep):
     by_item = {}
     batch = [(item, pid) for item, pid in ids if pid]
     if batch:
-        response = s2_request("POST", "/paper/batch", params={"fields": PAPER_FIELDS},
-                              body={"ids": [pid for _, pid in batch]}, sleep=sleep)
-        response.raise_for_status()
-        for (item, _), paper in zip(batch, response.json(), strict=True):
+        for (item, _), paper in zip(batch, s2_batch([pid for _, pid in batch], PAPER_FIELDS, sleep=sleep), strict=True):
             by_item[item] = paper
     for item, pid in ids:
         if pid is None:
@@ -188,13 +198,11 @@ def save_candidates(run_dir, source, input, candidates, unresolved=()):
 def download(candidates_path, run_dir, sleep=time.sleep):
     with open(candidates_path) as f:
         ids = [c["corpus_id"] for c in json.load(f)["candidates"]]
-    response = s2_request("POST", "/paper/batch", params={"fields": "corpusId,openAccessPdf"},
-                          body={"ids": ["CorpusId:" + i for i in ids]}, sleep=sleep)
-    response.raise_for_status()
+    records = s2_batch(["CorpusId:" + i for i in ids], "corpusId,openAccessPdf", sleep=sleep)
     folder = pathlib.Path(run_dir) / "pdfs"
     folder.mkdir(parents=True, exist_ok=True)
     saved, failed = [], []
-    for corpus_id, paper in zip(ids, response.json(), strict=True):
+    for corpus_id, paper in zip(ids, records, strict=True):
         url = ((paper or {}).get("openAccessPdf") or {}).get("url")
         target = folder / (corpus_id + ".pdf")
         if target.exists():
@@ -246,11 +254,11 @@ def parser():
     s.add_argument("--top", type=int)
     s = sub.add_parser("s2-search")
     s.add_argument("query")
-    s.add_argument("--limit", type=int, default=100)
+    s.add_argument("--limit", type=int, default=DEFAULT_CANDIDATES)
     s.add_argument("--open-access", action="store_true")
     s = sub.add_parser("author")
     s.add_argument("name_or_id")
-    s.add_argument("--limit", type=int, default=100)
+    s.add_argument("--limit", type=int, default=DEFAULT_CANDIDATES)
     s = sub.add_parser("ids")
     s.add_argument("items", nargs="*")
     s.add_argument("--from", dest="from_file")

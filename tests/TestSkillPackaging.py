@@ -37,6 +37,19 @@ def test_plugin_version_matches_pyproject():
     assert plugin_json()["version"] == pyproject()["project"]["version"] == "0.2.1"
 
 
+def test_every_copy_of_the_version_is_in_step():
+    # A loose skill install fetches the library at the tag setup.md names, and check.py compares the
+    # installed library with the skill's version: every copy must move with pyproject.toml.
+    version = pyproject()["project"]["version"]
+    assert marketplace_json()["plugins"][0]["version"] == version
+    with open(os.path.join(REPO, "skills", "asta-theorizer", "setup.md")) as f:
+        setup = f.read()
+    assert ("@v" + version + '"') in setup and ("--branch v" + version + " ") in setup, "setup.md names another version"
+    sys.path.insert(0, os.path.join(REPO, "skills", "asta-theorizer", "scripts"))
+    import check
+    assert check.SKILL_VERSION == version, check.SKILL_VERSION
+
+
 def test_plugin_name():
     assert plugin_json()["name"] == "asta-theorizer"
 
@@ -59,7 +72,7 @@ def test_no_hooks():
 
 def main():
     print("TestSkillPackaging.py")
-    tests = [test_plugin_version_matches_pyproject, test_plugin_name, test_marketplace_lists_the_plugin_at_the_repo_root,
+    tests = [test_plugin_version_matches_pyproject, test_every_copy_of_the_version_is_in_step, test_plugin_name, test_marketplace_lists_the_plugin_at_the_repo_root,
              test_in_clone_symlink_points_at_the_skill, test_no_hooks]
     for test in tests:
         test()
