@@ -21,7 +21,24 @@ import threading
 
 from SemanticScholar import *
 from MistralOCRStore import *
-from Throttle import Throttle
+
+# How long one paper's download and conversion may take.  Its Semantic Scholar lookup happens
+# before this clock starts (a whole queue is looked up at once), so waiting on Semantic Scholar
+# never uses it up.
+ADD_PAPER_TIMEOUT_SECONDS = 300
+
+# arXiv asks for at most one API request every 3 seconds; title searches from every thread take turns
+ARXIV_SECONDS_BETWEEN_REQUESTS = 3.0
+THREAD_LOCK_ARXIV = threading.Lock()
+arxiv_next_slot = 0.0
+
+# Why a paper could not be fetched.  A retryable failure is tried again by the next request for the
+# paper in the same store; any other failure is not.
+FAILED_TIMEOUT = "timeout"                                  # download and conversion ran out of time
+FAILED_S2_UNAVAILABLE = "semantic-scholar-unavailable"      # Semantic Scholar kept refusing the lookup
+FAILED_NOT_FOUND = "not-found"                              # Semantic Scholar does not know the paper
+FAILED_ERROR = "error"                                      # anything else that went wrong
+RETRYABLE_FAILURES = (FAILED_TIMEOUT, FAILED_S2_UNAVAILABLE)
 
 # Make an enumeration for different paper statuses (e.g. full-text, metadata-only, failed, timeout)
 from enum import Enum
@@ -93,10 +110,9 @@ class PaperStore():
         self.finished_work = {}
         self.next_request_id = 1
 
-        # Rate limiter for Semantic Scholar API calls
-        self._api_throttle = Throttle(0.2)
-
-        # Parallel paper retrieval
+        # Parallel paper retrieval: downloads and conversions.  Semantic Scholar is not called from
+        # these threads for a queued paper with a corpus id: the work loop looks the queue up in one
+        # batch request first (_look_up_queue).
         self.active_threads = set()
         self.MAX_THREADS = 10
 
@@ -275,7 +291,7 @@ class PaperStore():
 
     # Add a new paper to the queue to add papers, by one (or more) of: corpus_id, s2_sha, or title.
     # This is the main submission entrypoint to request a paper be added to the paperstore.
-    def submit_paper(self, corpus_id:str=None, s2_sha:str=None, title:str=None):
+    def submit_paper(self, corpus_id:str=None, s2_sha:str=None, title:str=None, s2_metadata:dict=None):
         # Check: At least one of the parameters must be provided
         if (corpus_id is None) and (s2_sha is None) and (title is None):
             return None
@@ -294,6 +310,7 @@ class PaperStore():
                 'corpus_id': corpus_id,
                 's2_sha': s2_sha,
                 'title': title,
+                's2_metadata': s2_metadata,
             })
 
             return request_id
@@ -377,12 +394,14 @@ class PaperStore():
     # Worker thread: process a single paper retrieval request.
     def _perform_work(self, request):
         try:
-            self._api_throttle.wait()
             self.add_log_entry(f"Processing: corpus_id={request.get('corpus_id')}, title={request.get('title')}")
             paper_key = self.add_paper_start(
                 corpus_id=request.get('corpus_id', None),
                 s2_id=request.get('s2_sha', None),
-                paper_title=request.get('title', None)
+                paper_title=request.get('title', None),
+                s2_metadata=request.get('s2_metadata', None),
+                s2_not_found=request.get('s2_not_found', False),
+                s2_error=request.get('s2_error', None),
             )
             self._set_paper_as_processed(request['id'], paper_key)
         except Exception as e:
@@ -390,6 +409,35 @@ class PaperStore():
             error_str = f"Error '{request['id']}': {str(e)}\n{traceback.format_exc()}"
             self._set_paper_as_processed(request['id'], {"error": error_str})
             self.add_log_entry("ERROR: " + error_str)
+
+    # Look up every queued paper that has a corpus id and no Semantic Scholar record yet, in one batch
+    # request, and attach what was found to its request.  A paper already in the store (and not a
+    # retryable failure) is skipped: it needs no lookup.
+    def _look_up_queue(self):
+        with self.THREAD_LOCK_PAPERSTORE:
+            pending = [r for r in self.queue if r.get('corpus_id') and (r.get('s2_metadata') is None) and (not r.get('looked_up'))]
+        pending = [r for r in pending if (self._existing_key(r['corpus_id'], None, None) is None)]
+        if (len(pending) == 0):
+            return
+        corpus_ids = list(dict.fromkeys(str(r['corpus_id']).strip() for r in pending))
+        print("PaperStore: looking up " + str(len(corpus_ids)) + " paper(s) on Semantic Scholar", flush=True)
+        try:
+            found = self.s2_api.find_papers_by_corpusids(corpus_ids)
+        except SemanticScholarUnavailable as e:
+            print("PaperStore: " + str(e), flush=True)
+            self.add_log_entry("PaperStore: " + str(e))
+            for r in pending:
+                r['looked_up'] = True
+                r['s2_error'] = str(e)
+            return
+        for r in pending:
+            r['looked_up'] = True
+            paper = found.get(str(r['corpus_id']).strip())
+            if (paper is None):
+                r['s2_not_found'] = True
+            else:
+                r['s2_metadata'] = paper
+
 
     # Main thread: Process the request queue
     def process_work_monitor(self):
@@ -410,7 +458,11 @@ class PaperStore():
                     if request_id in self.finished_work:
                         self.active_threads.remove(request_id)
 
-            # Step B: Start new threads up to MAX_THREADS
+            # Step B: Look up every newly queued paper on Semantic Scholar, in one batch request
+            if (len(self.active_threads) < self.MAX_THREADS):
+                self._look_up_queue()
+
+            # Step C: Start new threads up to MAX_THREADS
             with self.THREAD_LOCK_PAPERSTORE:
                 while (len(self.active_threads) < self.MAX_THREADS) and (len(self.queue) > 0):
                     request = self.queue.pop(0)
@@ -502,108 +554,100 @@ class PaperStore():
     # Add a paper to the paperstore.  Handles fetching the paper, downloading it, converting it, and adding it to the paperstore.
     # Returns the ID of the paper in the paperstore.
     # If it fails to add the paper for any reason, it will still make a 'failure' record in the paperstore, so that we don't try to spend resources trying to add the paper again.
-    def add_paper_start(self, corpus_id:str=None, s2_id:str=None, paper_title:str=None):
+    # The key of a paper already in the store under any of these ids, or None.  A retryable failure
+    # does not count: it is removed, so the paper is fetched again.
+    def _existing_key(self, corpus_id, s2_id, paper_title):
+        keys = []
+        if (corpus_id is not None):
+            keys.append(self._mk_key_corpus_id(corpus_id))
+        if (s2_id is not None):
+            keys.append(self._mk_key_s2_sha(s2_id))
+        if (paper_title is not None):
+            keys.append(self._mk_key_title(paper_title))
+        with self.THREAD_LOCK_PAPERSTORE:
+            for key in keys:
+                primary_key = self.paperstore_lut.get(key)
+                if (primary_key is None):
+                    continue
+                paper = self.paperstore.get(primary_key) or {}
+                if (paper.get("retryable")):
+                    self.paperstore.pop(primary_key, None)
+                    for alias in [k for k, v in self.paperstore_lut.items() if v == primary_key]:
+                        del self.paperstore_lut[alias]
+                    return None
+                return primary_key
+        return None
+
+
+    def _record_failure(self, reason, corpus_id, s2_id, paper_title, detail=None):
+        # A paper that could not be fetched is stored with its status alone, so it is not tried
+        # again -- unless the failure is retryable (RETRYABLE_FAILURES).
+        print(f"Failed to add paper ({reason}): {paper_title} (corpus id: {corpus_id}, S2 ID: {s2_id}).")
+        self.add_log_entry("add_paper_start(): Failed to add paper (" + reason + ").  corpus_id=" + str(corpus_id) + ", s2_id=" + str(s2_id) + ", paper_title=" + str(paper_title))
+        paper_record = {"status": PaperStatus.FAILED.value, "reason": reason, "retryable": reason in RETRYABLE_FAILURES}
+        if (detail is not None):
+            paper_record["detail"] = detail
+        return self._add_paper_by_keys(paper_record, corpus_id=corpus_id, s2_sha=s2_id, title=paper_title, alt_title=None)
+
+
+    # Fetch one paper: its Semantic Scholar record (unless the queue lookup already found it), then
+    # its full text.  Returns the paper's key in the store.
+    def add_paper_start(self, corpus_id:str=None, s2_id:str=None, paper_title:str=None, s2_metadata:dict=None, s2_not_found:bool=False, s2_error:str=None):
         # Parameter checking: Check that the keys aren't empty
-        if (corpus_id is not None) and (len(corpus_id.strip()) == 0):
-            print("WARNING: add_paper_start(): corpus_id is empty. Skipping.")
+        if (corpus_id is not None) and (len(str(corpus_id).strip()) == 0):
             corpus_id = None
         if (s2_id is not None) and (len(s2_id.strip()) == 0):
-            print("WARNING: add_paper_start(): s2_id is empty. Skipping.")
             s2_id = None
         if (paper_title is not None) and (len(paper_title.strip()) == 0):
-            print("WARNING: add_paper_start(): paper_title is empty. Skipping.")
             paper_title = None
-
-        # Parameter Checking: At least one of the parameters must be provided
         if (corpus_id is None) and (s2_id is None) and (paper_title is None):
             print("WARNING: add_paper_start(): Must provide at least one of corpus_id, s2_id, or paper_title.")
             return None
 
-        # If there's no corpusID, then try to get a corpusID, because our internal cache uses it as a lookup key and it's vastly faster than re-fetching the paper.
-        if (corpus_id is None):
-            # If there's an S2 ID, then try to look it up
-            if (s2_id is not None):
-                print("add_paper_start(): Looking up paper by S2 ID using S2 API: " + s2_id)
-                paper_data = self.s2_api.find_paper_by_paperid(s2_id)
-                if (isinstance(paper_data, dict)):
-                    corpus_id = paper_data.get("corpus_id", None)
-                    if (corpus_id is not None):
-                        print(f"add_paper_start(): Found corpus_id: {corpus_id} for paper with S2 ID: {s2_id}")
+        # Already in the store (and not a failure worth retrying)
+        existing = self._existing_key(corpus_id, s2_id, paper_title)
+        if (existing is not None):
+            self.add_log_entry("add_paper_start(): Paper already in the paperstore: " + str(existing))
+            return existing
 
-            # If there's still no corpus ID but is a paper title, then try to look it up
-            if (corpus_id is None) and (paper_title is not None):
-                self.add_log_entry(f"add_paper_start(): Looking up paper by title using S2 API: {paper_title}")
-                paper_data = self.s2_api.find_paper_by_title(paper_title)
-                if (paper_data is None):
-                    # We weren't able to look-up the paper by title
-                    pass
+        # Step 1: The Semantic Scholar record, outside the timeout below
+        if (s2_error is not None):
+            return self._record_failure(FAILED_S2_UNAVAILABLE, corpus_id, s2_id, paper_title, detail=s2_error)
+        paper_data = s2_metadata
+        if (paper_data is None) and (not s2_not_found):
+            try:
+                if (s2_id is not None):
+                    paper_data = self.s2_api.find_paper_by_paperid(s2_id)
+                elif (corpus_id is not None):
+                    paper_data = self.s2_api.find_paper_by_corpusid(corpus_id)
                 else:
-                    data = paper_data.get("data", [])
-                    paper_record = None
-                    if (data is not None) and (len(data) > 0):
-                        paper_record = data[0]  # Get the first paper record
-                    if (paper_record is not None):
-                        corpus_id = paper_record.get("corpus_id", None)
-                        if (corpus_id is not None):
-                            print(f"add_paper_start(): Found corpus_id: {corpus_id} for paper with title: {paper_title}")
+                    paper_data = self.s2_api.find_paper_by_title(paper_title)
+            except SemanticScholarUnavailable as e:
+                return self._record_failure(FAILED_S2_UNAVAILABLE, corpus_id, s2_id, paper_title, detail=str(e))
+        # A title lookup answers {"data": [record]}
+        if isinstance(paper_data, dict) and isinstance(paper_data.get("data"), list):
+            paper_data = paper_data["data"][0] if (len(paper_data["data"]) > 0) else None
+        if (paper_data is None):
+            return self._record_failure(FAILED_NOT_FOUND, corpus_id, s2_id, paper_title)
 
-
-        # Duplicate checking: Check if the paper already exists in the paperstore
-        if (corpus_id is not None):
-            corpus_id_key = self._mk_key_corpus_id(corpus_id)
-            with self.THREAD_LOCK_PAPERSTORE:
-                if (corpus_id_key in self.paperstore_lut):
-                    print("add_paper_start(): Paper already exists in the paperstore with corpus_id: " + corpus_id)
-                    self.add_log_entry("add_paper_start(): Paper already exists in the paperstore with corpus_id: " + corpus_id)
-                    return self.paperstore_lut[corpus_id_key]
-        if (s2_id is not None):
-            s2_id_key = self._mk_key_s2_sha(s2_id)
-            with self.THREAD_LOCK_PAPERSTORE:
-                if (s2_id_key in self.paperstore_lut):
-                    print("add_paper_start(): Paper already exists in the paperstore with s2_id: " + s2_id)
-                    self.add_log_entry
-                    return self.paperstore_lut[s2_id_key]
-        if (paper_title is not None):
-            title_key = self._mk_key_title(paper_title)
-            with self.THREAD_LOCK_PAPERSTORE:
-                if (title_key in self.paperstore_lut):
-                    print("add_paper_start(): Paper already exists in the paperstore with title: " + paper_title)
-                    self.add_log_entry("add_paper_start(): Paper already exists in the paperstore with title: " + paper_title)
-                    return self.paperstore_lut[title_key]
-
-        # Wrap in a timeout with a 60 second limit
-        MAX_ADD_PAPER_TIMEOUT = 60
-
-        # Try to fetch the paper externally
-        self.add_log_entry("add_paper_start(): Looking for paper by fetching manually...  corpus_id=" + str(corpus_id) + ", s2_id=" + str(s2_id) + ", paper_title=" + str(paper_title))
+        # Step 2: Download and convert, within ADD_PAPER_TIMEOUT_SECONDS
         try:
-            primary_key = func_timeout(MAX_ADD_PAPER_TIMEOUT, self._add_paper, args=(corpus_id, s2_id, paper_title))
-            if (primary_key != None):
+            primary_key = func_timeout(ADD_PAPER_TIMEOUT_SECONDS, self._add_paper, args=(paper_data, corpus_id, s2_id, paper_title))
+            if (primary_key is not None):
                 print(f"Successfully added paper: {paper_title} (S2 ID: {s2_id}) with primary key: {primary_key}")
-                self.add_log_entry("add_paper_start(): Successfully added paper by fetching manually.  corpus_id=" + str(corpus_id) + ", s2_id=" + str(s2_id) + ", paper_title=" + str(paper_title) + ", primary_key=" + str(primary_key))
                 return primary_key
-
+            return self._record_failure(FAILED_ERROR, corpus_id, s2_id, paper_title)
         except FunctionTimedOut:
-            print(f"ERROR: add_paper() timed out after {MAX_ADD_PAPER_TIMEOUT} seconds. Paper title: {paper_title}, S2 ID: {s2_id}")
+            print(f"ERROR: add_paper() timed out after {ADD_PAPER_TIMEOUT_SECONDS} seconds. Paper title: {paper_title}, S2 ID: {s2_id}")
+            return self._record_failure(FAILED_TIMEOUT, corpus_id, s2_id, paper_title)
         except Exception as e:
             print(f"ERROR: add_paper() encountered an error: {e}. Paper title: {paper_title}, S2 ID: {s2_id}")
-
-        # If we reach here, then the paper could not be added (for whatever reason).
-        # Add a faux record, with a failure status, so that we don't try to go through the time-consuming process of trying to add this paper again.
-        print(f"Failed to add paper: {paper_title} (S2 ID: {s2_id}).")
-        self.add_log_entry("add_paper_start(): Failed to add paper.  corpus_id=" + str(corpus_id) + ", s2_id=" + str(s2_id) + ", paper_title=" + str(paper_title))
-        paper_record = {
-            "status": PaperStatus.FAILED.value,
-        }
-        # Add this paper to the paperstore with a failure status
-        primary_key = self._add_paper_by_keys(paper_record, corpus_id=corpus_id, s2_sha=s2_id, title=paper_title, alt_title=None)
-        return primary_key
+            return self._record_failure(FAILED_ERROR, corpus_id, s2_id, paper_title, detail=str(e)[:500])
 
 
     #########################################################################
     #########################################################################
 
-    # Check how many papers have full-text available
     def get_num_papers_with_full_text(self, paper_keys:list):
         count = 0
         ids = set()
@@ -676,32 +720,9 @@ class PaperStore():
         return LegacyFullTextResult(paper_urls=paper_urls)
 
     # Try to retrieve a paper's S2 record (that may include open access URLs), download the paper, and convert it to full-text Markdown.
-    def _add_paper(self, corpus_id:str=None, s2_id:str=None, paper_title:str=None):
+    # Full text for a paper whose Semantic Scholar record is in hand.  Returns its key, or None.
+    def _add_paper(self, paper_data:dict, corpus_id:str=None, s2_id:str=None, paper_title:str=None):
         original_title = paper_title # Save the original title, in case we need to use it later
-
-        # Minimally, we'll be given the paper title.  The S2 ID may need to be looked up.
-        if (corpus_id is None) and (s2_id is None) and (paper_title is None):
-            print("ERROR: add_paper(): Must provide at least one of corpus_id, s2_id, or paper_title.")
-            return
-
-        # Step 1: Look up the paper by s2_id, corpus_id, or title
-        paper_data = None
-        self.add_log_entry("add_paper(): Looking up paper... corpus_id=" + str(corpus_id) + ", s2_id=" + str(s2_id) + ", paper_title=" + str(paper_title))
-        if (s2_id != None):
-            paper_data = self.s2_api.find_paper_by_paperid(s2_id)
-        elif (corpus_id != None):
-            paper_data = self.s2_api.find_paper_by_corpusid(corpus_id)
-        elif (paper_title is not None):
-            # If the paper title is provided, look it up by title
-            print("add_paper(): Finding paper with title: `" + str(paper_title) + "`")
-            paper_data = self.s2_api.find_paper_by_title(paper_title)
-            print("add_paper(): Found paper with title: `" + str(paper_title) + "`")
-
-        # If we couuldn't find the paper data, then we can't proceed.
-        if (paper_data is None):
-            print("ERROR: add_paper(): Could not find paper data. (s2_id: " + str(s2_id) + ", corpus_id: " + str(corpus_id) + ", paper_title: `" + str(paper_title) + "`)")
-            self.add_log_entry("ERROR: add_paper(): Could not find paper data. (s2_id: " + str(s2_id) + ", corpus_id: " + str(corpus_id) + ", paper_title: `" + str(paper_title) + "`)")
-            return None
 
         # It may return as a dictionary with a single key, "data", containing the paper information
         if (isinstance(paper_data, dict) and ("data" in paper_data) and (isinstance(paper_data["data"], list))):
@@ -733,6 +754,8 @@ class PaperStore():
         if (failure):
             # Add a record to the failed papers
             return None
+        if (corpus_id is None):
+            corpus_id = str(corpusId)
 
         legacy_result = self._get_fulltext_from_legacy_path(
             corpus_id=corpusId,
@@ -886,17 +909,23 @@ def find_pdf_arxiv(paper_title:str):
         # # Update the last Arxiv API call time
         # LAST_ARXIV_API_CALL = time.time()
 
-        # Step 0 (replaced): The reality is that the calls are not quick, and we're likely not hitting the rate limit, even across threads.
-        time.sleep(2.0)  # Sleep for 2 seconds before making the API call, just to be safe and avoid hitting rate limits.
+        # Take a turn: title searches from every thread are spaced ARXIV_SECONDS_BETWEEN_REQUESTS apart
+        global arxiv_next_slot
+        with THREAD_LOCK_ARXIV:
+            t = time.time()
+            slot = max(t, arxiv_next_slot)
+            arxiv_next_slot = slot + ARXIV_SECONDS_BETWEEN_REQUESTS
+        if (slot > t):
+            time.sleep(slot - t)
 
 
         # Step 1: Make a request to the Arxiv API
         # Endpoint: http://export.arxiv.org/api/{method_name}?{parameters}
-        base_url = "http://export.arxiv.org/api/query?"
+        base_url = "https://export.arxiv.org/api/query?"
         search_query = f"search_query={paper_title.replace(' ', '+')}"
         url = base_url + search_query
         print(f"Searching Arxiv for paper with title: `{paper_title}`")
-        response = requests.get(url)
+        response = requests.get(url, timeout=60)
 
         if (response.status_code != 200):
             print(f"Error: {response.status_code} - {response.text}")

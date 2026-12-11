@@ -3,6 +3,12 @@
 # main flow (AGENTS.md Workflow 1) and the variable-discovery flow (Workflow 2a), optionally scored
 # for qualified novelty and exported to HTML.  5 papers for every release; 100 papers with --novelty for a minor release.
 #
+# Every release that changes the library or the asta-theorizer skill needs a new version number, in
+# every place it appears (pyproject.toml, uv.lock, both .claude-plugin manifests, the skill's
+# setup.md and scripts/check.py; tests/TestSkillPackaging.py checks they agree), and a matching
+# vX.Y.Z tag.  The skill's setup check compares version numbers only: an update released under the
+# same number leaves users' installed library in place, out of step with the skill.
+#
 #     python scripts/release/check_release.py RUN_DIR "QUESTION" --papers 5
 #     python scripts/release/check_release.py RUN_DIR "QUESTION" --papers 100 --novelty --s2-query "short keywords"
 #

@@ -8,8 +8,10 @@ import os
 import json
 import logging
 import re
+import base64
 import time
 
+import requests
 from mistralai import Mistral
 from mistralai.models import MistralError
 
@@ -36,6 +38,40 @@ _NETWORK_ERROR_NAME_TOKENS = ("Timeout", "Connect", "Network", "Protocol", "Prox
 
 # Longest error body echoed into a log line, so one huge HTML error page can't flood the logs.
 _MAX_DETAIL_LEN = 300
+
+# When Mistral cannot fetch a PDF link itself (many publishers refuse it), Theorizer downloads the
+# PDF and sends the file instead.  On 40 papers each way, Mistral fetching the links got full text
+# for 14, Theorizer downloading for 16, and the two together for 18: neither covers the other, so
+# the link is tried first and the download only when the link fails.
+USER_AGENT = "Theorizer (+https://github.com/allenai/asta-theorizer)"
+DOWNLOAD_TIMEOUT_SECONDS = 60
+MAX_DOWNLOAD_MB = 100
+MAX_INLINE_PDF_MB = 18          # larger files are uploaded to Mistral, then deleted
+FETCH_FAILURE_STATUSES = (400, 422)     # Mistral could not fetch or read the link
+
+
+def looks_like_paper(markdown):
+    # What came back is a paper's text, not a web page (a publisher's redirect or bot check) or nothing
+    if (markdown is None) or (len(markdown.strip()) <= 100):
+        return False
+    return not markdown.lstrip()[:15].lower().startswith(("<!doctype html", "<html"))
+
+
+def download_pdf(url):
+    # Returns (the PDF's bytes, None), or (None, why not)
+    try:
+        response = requests.get(url, headers={"User-Agent": USER_AGENT, "Accept": "application/pdf,*/*;q=0.8"},
+                                timeout=DOWNLOAD_TIMEOUT_SECONDS, allow_redirects=True, stream=True)
+        body = response.raw.read(int(MAX_DOWNLOAD_MB * 1024 * 1024) + 1, decode_content=True) if hasattr(response.raw, "read") else response.content
+        if (response.status_code != 200):
+            return None, "HTTP " + str(response.status_code) + " (" + response.headers.get("content-type", "no content type") + ")"
+        if (len(body) > MAX_DOWNLOAD_MB * 1024 * 1024):
+            return None, "larger than " + str(MAX_DOWNLOAD_MB) + " MB"
+        if (body[:5] != b"%PDF-"):
+            return None, "not a PDF (" + response.headers.get("content-type", "no content type") + ")"
+        return body, None
+    except requests.RequestException as e:
+        return None, type(e).__name__ + ": " + str(e)[:200]
 
 
 def extract_http_status(exception:Exception):
@@ -192,7 +228,28 @@ class MistralOCRStore:
             _log_detail(exception),
         )
 
-    # Process a PDF
+    def _ocr(self, document_url:str, max_pages:int):
+        return self.client.ocr.process(
+            model="mistral-ocr-latest",
+            document={"type": "document_url", "document_url": document_url},
+            include_image_base64=True,
+            pages=range(0, max_pages + 1),  # Process the first `max_pages` pages
+        )
+
+    def _ocr_bytes(self, body:bytes, max_pages:int):
+        # A downloaded PDF: inline when small, else uploaded, read from a signed link, and deleted
+        if (len(body) <= MAX_INLINE_PDF_MB * 1024 * 1024):
+            return self._ocr("data:application/pdf;base64," + base64.b64encode(body).decode(), max_pages)
+        uploaded = self.client.files.upload(file={"file_name": "paper.pdf", "content": body}, purpose="ocr")
+        try:
+            return self._ocr(self.client.files.get_signed_url(file_id=uploaded.id).url, max_pages)
+        finally:
+            try:
+                self.client.files.delete(file_id=uploaded.id)
+            except Exception:
+                pass
+
+    # Process a PDF: Mistral fetches the link; if it cannot, Theorizer downloads the PDF and sends it
     def process_pdf(self, pdf_url:str, max_pages:int=20, generation_id:str=None):
         print("process_pdf: started for url: " + str(pdf_url))
 
@@ -209,35 +266,52 @@ class MistralOCRStore:
 
             self._ocr_throttle.wait(pdf_url)
 
-            # Step 2: If no cached version, call the Mistral OCR API
+            # Step 2: Mistral fetches the link itself
             start_time = time.time()      # Reset, so elapsed_sec measures the API call, not the cache lookup
-            ocr_response = self.client.ocr.process(
-                model="mistral-ocr-latest",
-                document={
-                    "type": "document_url",
-                    "document_url": pdf_url,
-                },
-                include_image_base64=True,
-                pages=range(0, max_pages + 1),  # Process the first `max_pages` pages
-            )
+            route = "link"
+            try:
+                ocr_response_json = self._ocr(pdf_url, max_pages).dict()
+                link_failure = None if looks_like_paper(self.get_markdown_from_ocr_response(ocr_response_json)) else "a web page or no text, not a paper"
+            except MistralError as e:
+                if (extract_http_status(e) not in FETCH_FAILURE_STATUSES):
+                    raise
+                link_failure = e
+
+            # Step 2b: Mistral could not fetch it: download the PDF and send the file
+            if (link_failure is not None):
+                self._ocr_throttle.wait(pdf_url)
+                body, why_not = download_pdf(pdf_url)
+                if (body is None):
+                    message = "Mistral could not fetch " + pdf_url + " (" + (_log_detail(link_failure) if isinstance(link_failure, Exception) else link_failure) + "), and Theorizer's download failed too: " + why_not
+                    logger.warning(message)
+                    print("process_pdf: " + message, flush=True)
+                    if isinstance(link_failure, Exception):
+                        raise link_failure
+                    return None
+                route = "download"
+                start_time = time.time()
+                ocr_response_json = self._ocr_bytes(body, max_pages).dict()
+                if (not looks_like_paper(self.get_markdown_from_ocr_response(ocr_response_json))):
+                    logger.warning("The PDF Theorizer downloaded from " + pdf_url + " gave no paper text")
+                    print("process_pdf: the PDF downloaded from " + pdf_url + " gave no paper text", flush=True)
+                    return None
             processing_time = time.time() - start_time
-            print(f"OCR processing time for {pdf_url}: {processing_time:.2f} seconds")
+            print(f"OCR processing time for {pdf_url} (via {route}): {processing_time:.2f} seconds")
 
             # Step 3: Save the response to a cache
-            # Convert the response to JSON
-            ocr_response_json = ocr_response.dict()
             markdown_str = self.save_cache(pdf_url, ocr_response_json)
 
             # The success counterpart of MISTRAL_OCR_ERROR: without it the error rate has no
             # denominator, so a rate-based alert can't tell "5 failures out of 5" from "out of 500".
             logger.info(
                 '%s category=success generation_id=%s elapsed_sec=%.2f '
-                'pages=%d chars=%d url=%s',
+                'pages=%d chars=%d route=%s url=%s',
                 LOG_TOKEN_OCR_OK,
                 generation_id or self.generation_id or "unknown",
                 processing_time,
                 len(ocr_response_json.get("pages", []) or []),
                 len(markdown_str or ""),
+                route,
                 pdf_url,
             )
 

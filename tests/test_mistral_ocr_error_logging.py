@@ -162,12 +162,12 @@ def test_process_pdf_logs_the_same_shape_for_a_non_sdk_failure():
 
 def test_process_pdf_logs_a_success_line_so_the_error_rate_has_a_denominator():
     store = _store()
-    page = {"markdown": "# Title\n\nSome extracted body text."}
+    page = {"markdown": "# Title\n\n" + ("Some extracted body text. " * 8).strip()}
     store.client.ocr.process = lambda **kwargs: types.SimpleNamespace(dict=lambda: {"pages": [page]})
 
     result, output = _run_process_pdf(store)
 
-    assert result == "# Title\n\nSome extracted body text."
+    assert result == page["markdown"]
     line = next((l for l in output.splitlines() if l.startswith(M.LOG_TOKEN_OCR_OK)), None)
     assert line is not None, f"no {M.LOG_TOKEN_OCR_OK} line emitted:\n{output}"
     assert "pages=1" in line, line
@@ -181,6 +181,134 @@ def test_log_detail_is_single_line_and_bounded():
     assert len(detail) <= M._MAX_DETAIL_LEN + len("...(truncated)")
 
 
+# --- When Mistral cannot fetch a link, Theorizer downloads the PDF and sends the file -----------
+
+import base64  # noqa: E402
+
+import responses  # noqa: E402
+
+PDF_URL = "https://publisher.example/paper.pdf"
+PDF_BYTES = b"%PDF-1.7\n" + b"0" * 2000
+PAPER_TEXT = "# A paper\n\n" + ("Sleep loss impairs working memory updating. " * 6).strip()
+
+
+def _cannot_fetch(url):
+    return _StubMistralError(
+        'API error occurred: Status 400. Body: {"message":"File could not be fetched from url \'' + url + '\': upstream returned HTTP 403","code":"3310"}',
+        400,
+    )
+
+
+def _page(markdown):
+    return types.SimpleNamespace(dict=lambda: {"pages": [{"markdown": markdown}]})
+
+
+def _ocr_reading_only_files(sent):
+    # Mistral as a publisher sees it: it cannot fetch the link, but reads a file sent to it
+    def process(**kwargs):
+        url = kwargs["document"]["document_url"]
+        sent.append(url)
+        if url.startswith("data:application/pdf;base64,") or url.startswith("https://signed.example/"):
+            return _page(PAPER_TEXT)
+        raise _cannot_fetch(url)
+    return process
+
+
+def test_a_link_mistral_cannot_fetch_is_downloaded_and_sent_as_a_file():
+    store = _store()
+    sent = []
+    store.client.ocr.process = _ocr_reading_only_files(sent)
+    with responses.RequestsMock() as mock:
+        mock.add(responses.GET, PDF_URL, body=PDF_BYTES, content_type="application/pdf")
+        result, output = _run_process_pdf(store, PDF_URL)
+    assert result == PAPER_TEXT, result
+    assert (sent[0] == PDF_URL) and (sent[1] == "data:application/pdf;base64," + base64.b64encode(PDF_BYTES).decode()), [u[:60] for u in sent]
+    assert M.LOG_TOKEN_OCR_OK in output, output
+
+
+def test_a_link_that_gives_a_web_page_is_downloaded():
+    store = _store()
+    sent = []
+
+    def process(**kwargs):
+        url = kwargs["document"]["document_url"]
+        sent.append(url[:30])
+        if url == PDF_URL:
+            return _page("<!DOCTYPE html><html><body>" + "x" * 500 + "</body></html>")
+        return _page(PAPER_TEXT)
+
+    store.client.ocr.process = process
+    with responses.RequestsMock() as mock:
+        mock.add(responses.GET, PDF_URL, body=PDF_BYTES, content_type="application/pdf")
+        result, _ = _run_process_pdf(store, PDF_URL)
+    assert (result == PAPER_TEXT) and (len(sent) == 2), sent
+
+
+def test_a_link_mistral_reads_is_not_downloaded():
+    store = _store()
+    store.client.ocr.process = lambda **kwargs: _page(PAPER_TEXT)
+    with responses.RequestsMock() as mock:    # no routes: any download would fail the test
+        result, _ = _run_process_pdf(store, PDF_URL)
+        calls = len(mock.calls)
+    assert (result == PAPER_TEXT) and (calls == 0), calls
+
+
+def test_a_download_that_is_not_a_pdf_fails_with_both_reasons():
+    store = _store()
+    sent = []
+    store.client.ocr.process = _ocr_reading_only_files(sent)
+    with responses.RequestsMock() as mock:
+        mock.add(responses.GET, PDF_URL, status=403, body="<html>Access denied</html>", content_type="text/html")
+        result, output = _run_process_pdf(store, PDF_URL)
+    assert (result is None) and (len(sent) == 1), sent
+    error = next((l for l in output.splitlines() if l.startswith(M.LOG_TOKEN_OCR_ERROR)), "")
+    assert ("status=400" in error) and ("could not be fetched" in error), output
+    assert ("download" in output) and ("HTTP 403" in output), output
+
+
+def test_a_billing_refusal_is_not_tried_again_by_download():
+    store = _store()
+
+    def refuse(**kwargs):
+        raise _StubMistralError('API error occurred: Status 402. Body: {"detail":"Check your subscription"}', 402)
+
+    store.client.ocr.process = refuse
+    with responses.RequestsMock() as mock:    # no routes: a download would fail the test
+        result, _ = _run_process_pdf(store, PDF_URL)
+        calls = len(mock.calls)
+    assert (result is None) and (calls == 0), calls
+
+
+def test_a_large_download_is_uploaded_and_the_upload_deleted():
+    store = _store()
+    sent, deleted = [], []
+    store.client.ocr.process = _ocr_reading_only_files(sent)
+    store.client.files = types.SimpleNamespace(
+        upload=lambda file, purpose: types.SimpleNamespace(id="file-1"),
+        get_signed_url=lambda file_id: types.SimpleNamespace(url="https://signed.example/" + file_id),
+        delete=lambda file_id: deleted.append(file_id),
+    )
+    saved = M.MAX_INLINE_PDF_MB
+    M.MAX_INLINE_PDF_MB = 0.001
+    try:
+        with responses.RequestsMock() as mock:
+            mock.add(responses.GET, PDF_URL, body=PDF_BYTES, content_type="application/pdf")
+            result, _ = _run_process_pdf(store, PDF_URL)
+    finally:
+        M.MAX_INLINE_PDF_MB = saved
+    assert (result == PAPER_TEXT) and (sent[-1] == "https://signed.example/file-1") and (deleted == ["file-1"]), (sent, deleted)
+
+
+def test_downloads_say_they_are_theorizer():
+    store = _store()
+    store.client.ocr.process = _ocr_reading_only_files([])
+    with responses.RequestsMock() as mock:
+        mock.add(responses.GET, PDF_URL, body=PDF_BYTES, content_type="application/pdf")
+        _run_process_pdf(store, PDF_URL)
+        agent = mock.calls[0].request.headers.get("User-Agent", "")
+    assert agent.startswith("Theorizer") and ("github.com/allenai/asta-theorizer" in agent), agent
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
@@ -188,7 +316,7 @@ if __name__ == "__main__":
             try:
                 fn()
                 print(f"PASS  {name}")
-            except AssertionError as e:
+            except Exception as e:
                 failures += 1
                 print(f"FAIL  {name}: {e}")
     print(f"\n{'FAILED' if failures else 'OK'} ({failures} failure(s))")

@@ -33,6 +33,10 @@ TEST_FILES = [
     "TestPersistence.py",
     "TestWritesInProject.py",
     "TestPackaging.py",
+    "TestSkillPackaging.py",
+    "TestSkillCheck.py",
+    "TestSkillPapers.py",
+    "TestS2Fetching.py",
     "test_mistral_ocr_error_logging.py",
 ]
 
