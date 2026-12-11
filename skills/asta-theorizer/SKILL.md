@@ -121,7 +121,7 @@ directory (the same name with the next number) and fetch the same candidates the
 Extract with the plan's schema, flatten the records, generate theories, and save them to the
 theory store: AGENTS.md Workflow 1, with the library's own defaults. Then:
 
-If your environment has a way to publish results, publish the paper list once the papers are fetched, the theories after every generation, and again after a novelty evaluation.
+If your environment has a way to publish results, publish the paper list once the papers are fetched, the theories after every generation, and again after a novelty evaluation. Each time, give the user the link to what you published; never open a browser or another app to show it unless they ask.
 
 ### 5. Check in
 
