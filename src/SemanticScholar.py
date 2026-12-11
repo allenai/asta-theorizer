@@ -23,11 +23,84 @@ global_s2cache = None
 global_num_cache_writes_since_save = 0
 
 
+# Pacing for paper lookups (find_paper_by_paperid, find_paper_by_corpusid, find_paper_by_title).
+# fetch_papers() looks papers up from up to ten threads at once.  Without an API key Semantic
+# Scholar allows about one request a second, so keyless lookups from every thread share one pace:
+# S2_RATE_LIMIT seconds apart (theorizer.Config.get_s2_seconds_between_requests() reads the same
+# variable), 1.1 by default.  Lookups with a key are not paced here.
+DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS = 1.1
+
+# Seconds to wait after each 429 before trying again, unless the response says (Retry-After).
+RATE_LIMIT_BACKOFF_SECONDS = (10, 20, 40, 60, 60)
+
+THREAD_LOCK_KEYLESS_PACE = Lock()
+
+# What a lookup returns when Semantic Scholar was still refusing it (429) after every backoff wait
+RATE_LIMITED = object()
+keyless_next_slot = 0.0
+
+
+def keyless_seconds_between_requests():
+    value = os.environ.get("S2_RATE_LIMIT")
+    try:
+        return float(value) if (value is not None) and (len(value.strip()) > 0) else DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS
+    except ValueError:
+        return DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS
+
+
+def wait_for_keyless_slot():
+    # Reserve the next free slot under the lock, then sleep outside it
+    global keyless_next_slot
+    with THREAD_LOCK_KEYLESS_PACE:
+        now = time.time()
+        slot = max(now, keyless_next_slot)
+        keyless_next_slot = slot + keyless_seconds_between_requests()
+    if (slot > now):
+        time.sleep(slot - now)
+
+
+def retry_after_seconds(response, attempt):
+    # How long to wait after a 429: what the response asks for, else the next backoff step
+    try:
+        return max(0.0, float(response.headers.get("Retry-After")))
+    except (TypeError, ValueError):
+        return RATE_LIMIT_BACKOFF_SECONDS[min(attempt, len(RATE_LIMIT_BACKOFF_SECONDS) - 1)]
+
+
+def lookup_with_rate_limit_retries(get, describe):
+    # get() makes one paced request and returns the response.  A 429 is waited out, up to
+    # len(RATE_LIMIT_BACKOFF_SECONDS) times; any other response is returned as it is.
+    response = get()
+    for attempt in range(len(RATE_LIMIT_BACKOFF_SECONDS)):
+        if (response.status_code != 429):
+            return response
+        wait = retry_after_seconds(response, attempt)
+        print("Semantic Scholar rate limit (429) for " + describe + ": waiting " + str(wait) + "s before trying again (" + str(attempt + 1) + "/" + str(len(RATE_LIMIT_BACKOFF_SECONDS)) + ")")
+        time.sleep(wait)
+        response = get()
+    return response
+
+
 class SemanticScholar():
     def __init__(self, api_key=None):
         self.api_key = api_key
         # Try to load the cache file by using a faux query
         self.query_cache("init", "init", 0, None, None)
+
+
+    # One paper lookup: paced when there is no key, with 429s waited out
+    def _paced_get(self, url, params, describe):
+        headers = {}
+        if self.api_key:
+            # Use the API key string, not the object
+            headers["x-api-key"] = self.api_key
+
+        def get():
+            if (not self.api_key):
+                wait_for_keyless_slot()
+            return requests.get(url, params=params, headers=headers)
+
+        return lookup_with_rate_limit_retries(get, describe)
 
 
     def _paper_search(self, query, limit=10, latest_year=None, latest_month=None):
@@ -273,12 +346,9 @@ class SemanticScholar():
                 "query": title,
                 "fields": "paperId,corpusId,externalIds,url,title,abstract,venue,publicationVenue,year,referenceCount,citationCount,influentialCitationCount,isOpenAccess,openAccessPdf,fieldsOfStudy,s2FieldsOfStudy,publicationTypes,publicationDate,journal,authors,citations,references,tldr"
             }
-
-            headers = {}
-            if self.api_key:
-                # Use the API key string, not the object
-                headers["x-api-key"] = self.api_key
-            response = requests.get(url, params=params, headers=headers)
+            response = self._paced_get(url, params, "title `" + str(title) + "`")
+            if response.status_code == 429:
+                return RATE_LIMITED
             #print("Response Code: " + str(response.status_code))
             if response.status_code == 200:
                 # Success
@@ -302,6 +372,11 @@ class SemanticScholar():
         data = None
         for i in range(MAX_RETRIES):
             data = find_paper(title)
+            if (data is RATE_LIMITED):
+                # Already waited out every 429 backoff step; trying again would start over
+                print("Error: Semantic Scholar kept refusing title " + str(title) + " (429); giving up on it.")
+                data = None
+                break
             if (data is not None):
                 break
             else:
@@ -330,12 +405,9 @@ class SemanticScholar():
             params = {
                 "fields": "paperId,corpusId,externalIds,url,title,abstract,venue,publicationVenue,year,referenceCount,citationCount,influentialCitationCount,isOpenAccess,openAccessPdf,fieldsOfStudy,s2FieldsOfStudy,publicationTypes,publicationDate,journal,authors,citations,references,tldr"
             }
-
-            headers = {}
-            if self.api_key:
-                # Use the API key string, not the object
-                headers["x-api-key"] = self.api_key
-            response = requests.get(url, params=params, headers=headers)
+            response = self._paced_get(url, params, "paper_id `" + str(paper_id) + "`")
+            if response.status_code == 429:
+                return RATE_LIMITED
 
             if response.status_code == 200:
                 # Success
@@ -354,6 +426,11 @@ class SemanticScholar():
         data = None
         for i in range(MAX_RETRIES):
             data = find_paper(paper_id)
+            if (data is RATE_LIMITED):
+                # Already waited out every 429 backoff step; trying again would start over
+                print("Error: Semantic Scholar kept refusing paper_id " + str(paper_id) + " (429); giving up on it.")
+                data = None
+                break
             if (data is not None):
                 break
             else:

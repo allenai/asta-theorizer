@@ -162,9 +162,10 @@ def get_llm_timeout_seconds():
         return DEFAULT_LLM_TIMEOUT_SECONDS
 
 # Minimum seconds between Semantic Scholar title lookups made by
-# PaperImport.import_papers(lookup_semantic_scholar=True).  (fetch_papers() goes through PaperStore,
-# which paces its own requests.)  The default is deliberately conservative and safe for a caller
-# without an API key.
+# PaperImport.import_papers(lookup_semantic_scholar=True).  fetch_papers() reads the same variable:
+# without a key, its lookups from every thread share this pace (src/SemanticScholar.py); with a key
+# they are not paced.  The default is deliberately conservative and safe for a caller without an
+# API key.
 #
 # Set the S2_RATE_LIMIT environment variable to go faster if you have a key -- it is the number of
 # seconds between requests, so a SMALLER number is faster:
