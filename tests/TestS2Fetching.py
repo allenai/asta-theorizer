@@ -251,8 +251,9 @@ def test_a_fetch_makes_one_semantic_scholar_request():
         store = new_store()
         mock.add(responses.POST, BATCH_URL, json=[record(1), record(2), record(3)])
         th.Config.init(project_dir=None, verbose=False)
+        os.environ.pop("MISTRAL_API_KEY", None)     # init() loads it from the key file; this test sends nothing to Mistral
         out = th.Pipeline.fetch_papers([{"corpus_id": c} for c in ("1", "2", "3")], paper_store=store, show_progress=False, poll_seconds=0.2)
-        calls = len(mock.calls)
+        calls = len([c for c in mock.calls if "semanticscholar.org" in c.request.url])
         store.stop_thread()
     assert (calls == 1), calls
     # No Mistral key: each paper is kept with its metadata, without full text
@@ -305,6 +306,7 @@ def test_a_refused_batch_leaves_papers_to_fetch_again_and_says_why():
             store = new_store()
             mock.add(responses.POST, BATCH_URL, status=429, json={"message": "Too Many Requests"})
             th.Config.init(project_dir=None, verbose=False)
+            os.environ.pop("MISTRAL_API_KEY", None)
             with contextlib.redirect_stdout(printed):
                 out = th.Pipeline.fetch_papers([{"corpus_id": c} for c in ("1", "2")], paper_store=store, show_progress=True, poll_seconds=0.2)
             store.stop_thread()
