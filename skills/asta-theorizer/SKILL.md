@@ -74,8 +74,9 @@ figure text (step 3).
 
 Without a Semantic Scholar key, say so here too, and recommend getting one: keyless requests share
 one small allowance among everyone using Semantic Scholar without a key, so fetching is slow, and
-when that allowance is busy Semantic Scholar refuses requests outright. Theorizer paces itself and
-waits refusals out, but a paper still refused is left out of the run. The user can request a free key
+when that allowance is busy Semantic Scholar refuses requests outright, sometimes for many minutes.
+Theorizer paces itself and waits refusals out, but a paper still refused after that is left out of
+the run. A key makes refusals rarer and shorter, not impossible. The user can request a free key
 at https://www.semanticscholar.org/product/api#api-key-form and set it as setup.md says (never in the
 chat), before the run starts; or start without it.
 
@@ -117,7 +118,11 @@ corpus with abstract-only papers. Extract from all of `papers`, not just the las
 
 A paper the run already holds is not fetched again, with two exceptions that `fetch_papers()` retries
 by itself when called again in the same run: a paper whose download and conversion timed out, and one
-Semantic Scholar kept refusing to look up (it prints why and counts them in `num_to_retry`). If
+Semantic Scholar kept refusing to look up (it prints why and counts them in `num_to_retry`).
+
+Semantic Scholar refusing requests (HTTP 429, "every request waits ... s") is normal, with a key as
+well as without: Theorizer waits each refusal out and tries again, and the fetch carries on. It is a
+problem only if papers end up unfetched because of it (`num_to_retry` above 0). If
 Semantic Scholar is still refusing after the retry, tell the user what it printed; without a
 Semantic Scholar key, a key is the fix. If fetching failed for another reason that is now fixed (a
 Mistral key that was refused, say), open a new run directory (the same name with the next number) and
@@ -217,7 +222,8 @@ command. Each update says the stage, how far it has got (from the log and from w
 `th.Project.show()`: for example "fetching: 40 of 100 papers with full text, 62 candidates tried"),
 and when it should finish, as a clock time worked out from the rate so far ("at this rate, about
 14:40"). Say so when there is not yet enough progress to estimate. Mention anything going wrong that
-the log shows, such as repeated rate-limit waits or failed downloads.
+the log shows, such as failed downloads. Mention Semantic Scholar's rate-limit waits only when they
+are holding the fetch up (no progress since the last update), as a delay, not a failure.
 
 A run that stops part-way resumes: AGENTS.md, "Long runs resume after a crash".
 
