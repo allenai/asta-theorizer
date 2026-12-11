@@ -161,20 +161,18 @@ def get_llm_timeout_seconds():
         print("Config.get_llm_timeout_seconds(): WARNING: MAX_GENERATION_TIME_SECONDS is not a number (" + str(value) + "), using the default of " + str(DEFAULT_LLM_TIMEOUT_SECONDS), flush=True)
         return DEFAULT_LLM_TIMEOUT_SECONDS
 
-# Minimum seconds between Semantic Scholar title lookups made by
-# PaperImport.import_papers(lookup_semantic_scholar=True).  fetch_papers() reads the same variable:
-# without a key, its lookups from every thread share this pace (src/SemanticScholar.py); with a key
-# they are not paced.  The default is deliberately conservative and safe for a caller without an
-# API key.
+# Minimum seconds between Semantic Scholar requests.  Every request the library makes for papers
+# (fetch_papers(), and PaperImport.import_papers(lookup_semantic_scholar=True)) takes turns at one
+# gate this far apart, from every thread, with or without an API key (src/SemanticScholar.py).
+# Semantic Scholar's guidance is about one request a second, and without a key that allowance is
+# shared with everyone else who has none.  fetch_papers() looks its papers up in one batch request,
+# so the pace matters little there.
 #
-# Set the S2_RATE_LIMIT environment variable to go faster if you have a key -- it is the number of
-# seconds between requests, so a SMALLER number is faster:
+# Set the S2_RATE_LIMIT environment variable to change it -- it is the number of seconds between
+# requests, so a SMALLER number is faster:
 #
-#     export S2_RATE_LIMIT=0.35        # about three requests a second
+#     export S2_RATE_LIMIT=0.35        # about three requests a second, with a key that allows it
 #
-# Measured with a key: 45 sustained requests at 0.35s produced no 429s, and a short burst at 0.2s
-# did not either.  Without a key, Semantic Scholar's guidance is one request per second, so leave
-# this alone.
 DEFAULT_S2_SECONDS_BETWEEN_REQUESTS = 1.1
 
 

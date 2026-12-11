@@ -23,62 +23,120 @@ global_s2cache = None
 global_num_cache_writes_since_save = 0
 
 
-# Pacing for paper lookups (find_paper_by_paperid, find_paper_by_corpusid, find_paper_by_title).
-# fetch_papers() looks papers up from up to ten threads at once.  Without an API key Semantic
-# Scholar allows about one request a second, so keyless lookups from every thread share one pace:
-# S2_RATE_LIMIT seconds apart (theorizer.Config.get_s2_seconds_between_requests() reads the same
-# variable), 1.1 by default.  Lookups with a key are not paced here.
-DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS = 1.1
+# Every Semantic Scholar request this process makes for papers goes through one gate.
+#
+# Semantic Scholar allows about one request a second, and without a key that allowance is shared
+# with everyone else who has no key.  So requests from every thread take turns, S2_RATE_LIMIT
+# seconds apart (1.1 by default; theorizer.Config.get_s2_seconds_between_requests() reads the same
+# variable), with or without a key.  A refusal (429) or a server error pauses every request, not
+# just the one refused, for the time the response asks (Retry-After) or the next BACKOFF_SECONDS
+# step; the request is then tried again, until it has waited for longer than its patience, when it
+# raises SemanticScholarUnavailable with the reason and what to do.
+#
+# Fetching looks a whole queue of papers up in one batch request (find_papers_by_corpusids), so a
+# fetch of 100 papers needs one request, not one per paper.
 
-# Seconds to wait after each 429 before trying again, unless the response says (Retry-After).
-RATE_LIMIT_BACKOFF_SECONDS = (10, 20, 40, 60, 60)
+S2_API = "https://api.semanticscholar.org/graph/v1"
+KEY_FORM_URL = "https://www.semanticscholar.org/product/api#api-key-form"
 
-THREAD_LOCK_KEYLESS_PACE = Lock()
+# The fields kept for each paper.  Not citations or references: nothing in Theorizer reads them,
+# and they made every response large.
+PAPER_FIELDS = "paperId,corpusId,externalIds,url,title,abstract,venue,publicationVenue,year,referenceCount,citationCount,influentialCitationCount,isOpenAccess,openAccessPdf,fieldsOfStudy,s2FieldsOfStudy,publicationTypes,publicationDate,journal,authors,tldr"
 
-# What a lookup returns when Semantic Scholar was still refusing it (429) after every backoff wait
-RATE_LIMITED = object()
-keyless_next_slot = 0.0
+BATCH_SIZE = 500                            # Semantic Scholar's limit for /paper/batch
+DEFAULT_SECONDS_BETWEEN_REQUESTS = 1.1
+BACKOFF_SECONDS = (10, 20, 40, 60)          # waits after successive refusals; then 60 s each time
+LOOKUP_PATIENCE_SECONDS = 600               # one paper, by id or title
+BATCH_PATIENCE_SECONDS = 1800               # one batch, for a whole queue of papers
+REQUEST_TIMEOUT_SECONDS = 120
 
 
-def keyless_seconds_between_requests():
+class SemanticScholarUnavailable(Exception):
+    # Semantic Scholar kept refusing a request (or failing) for longer than its patience
+    pass
+
+
+# The clock and sleep, as module functions so tests can replace them
+def now():
+    return time.time()
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def seconds_between_requests():
     value = os.environ.get("S2_RATE_LIMIT")
     try:
-        return float(value) if (value is not None) and (len(value.strip()) > 0) else DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS
+        return float(value) if (value is not None) and (len(value.strip()) > 0) else DEFAULT_SECONDS_BETWEEN_REQUESTS
     except ValueError:
-        return DEFAULT_KEYLESS_SECONDS_BETWEEN_REQUESTS
+        return DEFAULT_SECONDS_BETWEEN_REQUESTS
 
 
-def wait_for_keyless_slot():
-    # Reserve the next free slot under the lock, then sleep outside it
-    global keyless_next_slot
-    with THREAD_LOCK_KEYLESS_PACE:
-        now = time.time()
-        slot = max(now, keyless_next_slot)
-        keyless_next_slot = slot + keyless_seconds_between_requests()
-    if (slot > now):
-        time.sleep(slot - now)
+class Gate:
+    def __init__(self):
+        self.lock = Lock()
+        self.next_slot = 0.0        # the earliest time the next request may go
+        self.paused_until = 0.0     # every request waits until then, after a refusal
+
+    def wait_turn(self):
+        # Take the next free turn; a pause that starts while waiting is waited out too
+        while True:
+            with self.lock:
+                t = now()
+                start = max(t, self.next_slot, self.paused_until)
+                if (start <= t):
+                    self.next_slot = t + seconds_between_requests()
+                    return
+            sleep(start - t)
+
+    def pause(self, seconds):
+        with self.lock:
+            self.paused_until = max(self.paused_until, now() + seconds)
 
 
-def retry_after_seconds(response, attempt):
-    # How long to wait after a 429: what the response asks for, else the next backoff step
-    try:
-        return max(0.0, float(response.headers.get("Retry-After")))
-    except (TypeError, ValueError):
-        return RATE_LIMIT_BACKOFF_SECONDS[min(attempt, len(RATE_LIMIT_BACKOFF_SECONDS) - 1)]
+GATE = Gate()
 
 
-def lookup_with_rate_limit_retries(get, describe):
-    # get() makes one paced request and returns the response.  A 429 is waited out, up to
-    # len(RATE_LIMIT_BACKOFF_SECONDS) times; any other response is returned as it is.
-    response = get()
-    for attempt in range(len(RATE_LIMIT_BACKOFF_SECONDS)):
-        if (response.status_code != 429):
-            return response
-        wait = retry_after_seconds(response, attempt)
-        print("Semantic Scholar rate limit (429) for " + describe + ": waiting " + str(wait) + "s before trying again (" + str(attempt + 1) + "/" + str(len(RATE_LIMIT_BACKOFF_SECONDS)) + ")")
-        time.sleep(wait)
-        response = get()
-    return response
+def wait_after(response, attempt):
+    # What a refused response asks for (Retry-After), else the next backoff step
+    if (response is not None):
+        try:
+            return max(0.0, float(response.headers.get("Retry-After")))
+        except (TypeError, ValueError):
+            pass
+    return BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)]
+
+
+def s2_request(method, path, api_key, describe, params=None, body=None, patience_seconds=LOOKUP_PATIENCE_SECONDS):
+    # One request through the gate.  Returns the response unless it was refused (429), a server
+    # error, or never arrived; those are retried, and past the patience they raise.
+    headers = {"x-api-key": api_key} if api_key else {}
+    started = now()
+    attempt = 0
+    while True:
+        GATE.wait_turn()
+        response, reason = None, None
+        try:
+            response = requests.request(method, S2_API + path, params=params, json=body, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+            if (response.status_code != 429) and (response.status_code < 500):
+                return response
+            reason = "HTTP " + str(response.status_code)
+        except requests.RequestException as e:
+            reason = type(e).__name__ + ": " + str(e)[:200]
+
+        wait = wait_after(response, attempt)
+        waited = now() - started
+        if (waited + wait > patience_seconds):
+            message = "Semantic Scholar kept refusing " + describe + " (" + reason + ") for " + str(round(waited)) + " s"
+            if (not api_key):
+                message += ". Without an API key, requests share one small allowance with everyone else who has no key, and Semantic Scholar refuses them while it is used up. Request a free key at " + KEY_FORM_URL + ", or try again later"
+            else:
+                message += ". Try again later"
+            raise SemanticScholarUnavailable(message + ".")
+        print("Semantic Scholar refused " + describe + " (" + reason + "): every request waits " + str(round(wait)) + " s before trying again (try " + str(attempt + 2) + ")", flush=True)
+        GATE.pause(wait)
+        attempt += 1
 
 
 class SemanticScholar():
@@ -89,18 +147,24 @@ class SemanticScholar():
 
 
     # One paper lookup: paced when there is no key, with 429s waited out
-    def _paced_get(self, url, params, describe):
-        headers = {}
-        if self.api_key:
-            # Use the API key string, not the object
-            headers["x-api-key"] = self.api_key
-
-        def get():
-            if (not self.api_key):
-                wait_for_keyless_slot()
-            return requests.get(url, params=params, headers=headers)
-
-        return lookup_with_rate_limit_retries(get, describe)
+    # Look up many papers by corpus id: one request per BATCH_SIZE papers.  Returns {corpus id
+    # (str): record, or None for a paper Semantic Scholar does not know}.  Raises
+    # SemanticScholarUnavailable when Semantic Scholar keeps refusing.
+    def find_papers_by_corpusids(self, corpus_ids, patience_seconds=None):
+        if (patience_seconds is None):
+            patience_seconds = BATCH_PATIENCE_SECONDS
+        ids = [str(c).strip() for c in corpus_ids]
+        found = {}
+        for start in range(0, len(ids), BATCH_SIZE):
+            chunk = ids[start:start + BATCH_SIZE]
+            describe = "a lookup of " + str(len(chunk)) + " paper(s)"
+            response = s2_request("POST", "/paper/batch", self.api_key, describe, params={"fields": PAPER_FIELDS},
+                                  body={"ids": ["CorpusID:" + c for c in chunk]}, patience_seconds=patience_seconds)
+            if (response.status_code != 200):
+                raise SemanticScholarUnavailable("Semantic Scholar answered " + describe + " with HTTP " + str(response.status_code) + ": " + response.text[:300])
+            for corpus_id, paper in zip(chunk, response.json(), strict=True):
+                found[corpus_id] = paper
+        return found
 
 
     def _paper_search(self, query, limit=10, latest_year=None, latest_month=None):
@@ -338,119 +402,27 @@ class SemanticScholar():
 
     # Find a paper by its title
     def find_paper_by_title(self, title:str):
-        time.sleep(1)
-
-        def find_paper(title:str):
-            url = "https://api.semanticscholar.org/graph/v1/paper/search/match"
-            params = {
-                "query": title,
-                "fields": "paperId,corpusId,externalIds,url,title,abstract,venue,publicationVenue,year,referenceCount,citationCount,influentialCitationCount,isOpenAccess,openAccessPdf,fieldsOfStudy,s2FieldsOfStudy,publicationTypes,publicationDate,journal,authors,citations,references,tldr"
-            }
-            response = self._paced_get(url, params, "title `" + str(title) + "`")
-            if response.status_code == 429:
-                return RATE_LIMITED
-            #print("Response Code: " + str(response.status_code))
-            if response.status_code == 200:
-                # Success
-                data = response.json()
-                return data
-            elif response.status_code == 404:
-                # No results found
-                return {}
-            elif response.status_code == 500:
-                # Server error: In case the service is temporarily unavailable.
-                print("Warning: Semantic Scholar API returned 500 Internal Server Error -- Service is temporarily unavailable.")
-                return None
-            else:
-                print("Error:", response.status_code)
-                print(response.text)
-                return None
+        # Returns Semantic Scholar's {"data": [record]} for the best title match, or None
+        response = s2_request("GET", "/paper/search/match", self.api_key, "a title lookup", params={"query": title, "fields": PAPER_FIELDS})
+        if (response.status_code == 200):
+            return response.json()
+        if (response.status_code != 404):
+            print("Error: Semantic Scholar answered a title lookup with HTTP " + str(response.status_code) + ": " + response.text[:300])
+        return None
 
 
-        # Try to find the paper
-        MAX_RETRIES = 3
-        data = None
-        for i in range(MAX_RETRIES):
-            data = find_paper(title)
-            if (data is RATE_LIMITED):
-                # Already waited out every 429 backoff step; trying again would start over
-                print("Error: Semantic Scholar kept refusing title " + str(title) + " (429); giving up on it.")
-                data = None
-                break
-            if (data is not None):
-                break
-            else:
-                delay_time = 5*(i+1)
-                print("Error: No data found for title " + str(title) + ". Retrying... (" + str(i+1) + "/" + str(MAX_RETRIES) + ")")
-                time.sleep(delay_time)
-
-        # Interpret the results
-        if (data is None):
-            # Error retrieving data
-            return None
-        elif (data == {}):
-            # No results found
-            return None
-        else:
-            # Results found
-            return data
-
-
-    # Find a paper by its title
+    # Find a paper by its Semantic Scholar id (or "CorpusID:<n>").  Returns the record, or None if
+    # Semantic Scholar does not know it.  Raises SemanticScholarUnavailable when it keeps refusing.
     def find_paper_by_paperid(self, paper_id:str):
-        time.sleep(2)
-
-        def find_paper(paper_id:str):
-            url = f"https://api.semanticscholar.org/graph/v1/paper/{paper_id}"
-            params = {
-                "fields": "paperId,corpusId,externalIds,url,title,abstract,venue,publicationVenue,year,referenceCount,citationCount,influentialCitationCount,isOpenAccess,openAccessPdf,fieldsOfStudy,s2FieldsOfStudy,publicationTypes,publicationDate,journal,authors,citations,references,tldr"
-            }
-            response = self._paced_get(url, params, "paper_id `" + str(paper_id) + "`")
-            if response.status_code == 429:
-                return RATE_LIMITED
-
-            if response.status_code == 200:
-                # Success
-                data = response.json()
-                return data
-            elif response.status_code == 404:
-                # No results found
-                return {}
-            else:
-                print("Error:", response.status_code)
-                print(response.text)
-                return None
-
-        # Try to find the paper
-        MAX_RETRIES = 5
-        data = None
-        for i in range(MAX_RETRIES):
-            data = find_paper(paper_id)
-            if (data is RATE_LIMITED):
-                # Already waited out every 429 backoff step; trying again would start over
-                print("Error: Semantic Scholar kept refusing paper_id " + str(paper_id) + " (429); giving up on it.")
-                data = None
-                break
-            if (data is not None):
-                break
-            else:
-                delay_time = 5*(i+1)
-                print("Error: No data found for paper_id `" + str(paper_id) + "`.  Retrying... (" + str(i+1) + "/" + str(MAX_RETRIES) + ")")
-                time.sleep(delay_time)
-
-        # Interpret the results
-        if (data is None):
-            # Error retrieving data
-            return None
-        elif (data == {}):
-            # No results found
-            return None
-        else:
-            # Results found
-            return data
+        response = s2_request("GET", "/paper/" + str(paper_id), self.api_key, "a lookup of " + str(paper_id), params={"fields": PAPER_FIELDS})
+        if (response.status_code == 200):
+            return response.json()
+        if (response.status_code != 404):
+            print("Error: Semantic Scholar answered a lookup of " + str(paper_id) + " with HTTP " + str(response.status_code) + ": " + response.text[:300])
+        return None
 
 
-    # Find a paper by its Corpus ID
+
     def find_paper_by_corpusid(self, corpus_id:str):
         # Reassmble into a query that uses the paper_id function
         paper_id = "CorpusID:" + str(corpus_id)
