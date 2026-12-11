@@ -72,10 +72,12 @@ is unavailable and the search uses Semantic Scholar or a web search instead (ste
 Mistral key, papers are converted locally with pymupdf4llm, which loses some equations, tables and
 figure text (step 3).
 
-Without a Semantic Scholar key, say so here too, as a suggestion: Semantic Scholar allows about one
-request a second without a key, so finding and fetching papers is slow and some requests are
-refused. The user can request a free key at https://www.semanticscholar.org/product/api#api-key-form
-and set it as setup.md says (never in the chat), before the run starts; or start without it.
+Without a Semantic Scholar key, say so here too, and recommend getting one: keyless requests share
+one small allowance among everyone using Semantic Scholar without a key, so fetching is slow, and
+when that allowance is busy Semantic Scholar refuses requests outright. Theorizer paces itself and
+waits refusals out, but a paper still refused is left out of the run. The user can request a free key
+at https://www.semanticscholar.org/product/api#api-key-form and set it as setup.md says (never in the
+chat), before the run starts; or start without it.
 
 Then offer to change it: a focus, a theory shape, or the papers (another source, their own papers,
 papers that must be included, or papers that should be the whole corpus). Leave out what they have
@@ -201,9 +203,16 @@ then report how many papers the theories rest on.
 
 Fetching, extraction and generation can take a long time on 100 papers. Write each long stage as a
 script in the run directory and run it from there, in the background when you can, with its output
-going to a log file in the run directory. Tell the user it has started, then report progress from
-what the stages save (`th.Project.show()`), and the result when it ends. A run that stops part-way
-resumes: AGENTS.md, "Long runs resume after a crash".
+going to a log file in the run directory. Tell the user it has started, and the result when it ends.
+
+While it runs, give the user a status update about every 5 minutes; never wait silently for a long
+command. Each update says the stage, how far it has got (from the log and from what the stages save,
+`th.Project.show()`: for example "fetching: 40 of 100 papers with full text, 62 candidates tried"),
+and when it should finish, as a clock time worked out from the rate so far ("at this rate, about
+14:40"). Say so when there is not yet enough progress to estimate. Mention anything going wrong that
+the log shows, such as repeated rate-limit waits or failed downloads.
+
+A run that stops part-way resumes: AGENTS.md, "Long runs resume after a crash".
 
 ## Beyond the default run
 

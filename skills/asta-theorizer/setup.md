@@ -62,7 +62,8 @@ Say in the plan which fallback is in effect, before the run starts.
 
 - **A Semantic Scholar key** (`SEMANTIC_SCHOLAR_API_KEY` or `S2_API_KEY`, or
   `s2_key.donotcommit.txt` beside the key file). Without one, fetching and lookups are limited to
-  about one request a second and can be refused. The user can request a free key at
+  about one request a second, and when Semantic Scholar's shared keyless allowance is busy they are
+  refused outright, which leaves papers out of a run. Recommend one. The user can request a free key at
   https://www.semanticscholar.org/product/api#api-key-form.
 - **git**, only to install Theorizer from GitHub.
 
