@@ -98,7 +98,10 @@ found, used = {}, 0
 while (len(found) < target) and (used < len(cands)):
     batch = cands[used:used + (target - len(found))]
     used += len(batch)
-    for paper in th.Pipeline.fetch_papers(batch)["papers"]:
+    result = th.Pipeline.fetch_papers(batch)
+    if result["num_to_retry"] > 0:
+        result = th.Pipeline.fetch_papers(batch)      # tries again only what timed out or was refused
+    for paper in result["papers"]:
         found.setdefault(paper["paper_id"], paper)    # a paper already fetched is returned again; keep one
 papers = list(found.values())
 ```
@@ -112,9 +115,13 @@ candidates, adding to the same `found`. If the target still is not reached, go o
 that have full text, and say how many papers the theories rest on, out of the target. Never pad the
 corpus with abstract-only papers. Extract from all of `papers`, not just the last batch.
 
-A paper the run already holds is never fetched again, even one that failed or got metadata only. If
-fetching failed for a reason that is now fixed (a Mistral key that was refused, say), open a new run
-directory (the same name with the next number) and fetch the same candidates there.
+A paper the run already holds is not fetched again, with two exceptions that `fetch_papers()` retries
+by itself when called again in the same run: a paper whose download and conversion timed out, and one
+Semantic Scholar kept refusing to look up (it prints why and counts them in `num_to_retry`). If
+Semantic Scholar is still refusing after the retry, tell the user what it printed; without a
+Semantic Scholar key, a key is the fix. If fetching failed for another reason that is now fixed (a
+Mistral key that was refused, say), open a new run directory (the same name with the next number) and
+fetch the same candidates there.
 
 ### 4. Extract and generate
 
