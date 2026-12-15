@@ -21,6 +21,7 @@ TEST_FILES = [
     "TestModels.py",
     "TestNoPaperSearch.py",
     "TestEvidenceChain.py",
+    "TestEvidenceLinks.py",
     "TestSymbolic.py",
     "TestPromptCache.py",
     "TestPdfRoute.py",

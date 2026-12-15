@@ -273,6 +273,29 @@ def create_html_page(title, content, css_path="style.css", back_to_index="../ind
 </html>"""
 
 
+# Cited evidence IDs that have no extraction record in this export, with how often each is cited.
+# They used to fall back to a link to a file named after the ID, which doesn't exist.
+UNMAPPED_EVIDENCE_IDS = {}
+
+
+def format_evidence_link(uuid, results_path, uuid_to_extraction_id):
+    """One evidence link.  An ID with no extraction record is marked as missing, not linked."""
+    if (uuid_to_extraction_id) and (uuid not in uuid_to_extraction_id):
+        UNMAPPED_EVIDENCE_IDS[uuid] = UNMAPPED_EVIDENCE_IDS.get(uuid, 0) + 1
+        return f'<span class="evidence-missing" title="No extraction record for this ID in this export">[{uuid}: not in this export]</span> '
+    extraction_id = uuid_to_extraction_id.get(uuid, uuid) if uuid_to_extraction_id else uuid
+    return f'<a href="{results_path}{extraction_id}.html#{uuid}" class="evidence-link">[{uuid}]</a> '
+
+
+def report_unmapped_evidence_ids():
+    """Print a warning when cited evidence IDs had no extraction record (they are marked missing in the HTML)"""
+    if (len(UNMAPPED_EVIDENCE_IDS) == 0):
+        return
+    citations = sum(UNMAPPED_EVIDENCE_IDS.values())
+    first_ids = ", ".join(sorted(UNMAPPED_EVIDENCE_IDS)[:10])
+    print(f"  WARNING: {citations} evidence citation(s) to {len(UNMAPPED_EVIDENCE_IDS)} ID(s) have no extraction record in this export, so they are marked as missing in the HTML. First IDs: {first_ids}")
+
+
 def format_evidence_list(evidence_list, results_path="../results/", uuid_to_extraction_id=None):
     """Format a list of evidence with UUID links"""
     if not evidence_list or len(evidence_list) == 0:
@@ -285,8 +308,7 @@ def format_evidence_list(evidence_list, results_path="../results/", uuid_to_extr
         html += f"    <li>{evidence_text} "
         for uuid in uuids:
             # Map UUID to extraction ID for the filename
-            extraction_id = uuid_to_extraction_id.get(uuid, uuid) if uuid_to_extraction_id else uuid
-            html += f'<a href="{results_path}{extraction_id}.html#{uuid}" class="evidence-link">[{uuid}]</a> '
+            html += format_evidence_link(uuid, results_path, uuid_to_extraction_id)
         html += "</li>\n"
     html += "</ol>"
     return html
@@ -1385,6 +1407,7 @@ def export_all(theories, extraction_schemas, extraction_results, theory_evaluati
     print(f"  ✓ Exported {len(theory_queries)} unique theory queries to {filename_queries}")
 
     # Build UUID to extraction ID mapping
+    UNMAPPED_EVIDENCE_IDS.clear()
     print("Building UUID mappings...")
     uuid_to_extraction_id = build_extraction_maps(extraction_results)
 
@@ -1567,5 +1590,6 @@ if __name__ == "__main__":
 
 
 
+    report_unmapped_evidence_ids()
     print("\n✓ Export complete!")
     print(f"Open {os.path.join(path_out_html, 'index.html')} in your browser to view the theories.")
