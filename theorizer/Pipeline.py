@@ -116,12 +116,18 @@ def plan_theory_query(theory_request:str, model_str:str=None, mission_statement:
 # by corpus id.  This build has no paper search: finding
 # papers is the caller's job.
 
-def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=None, paper_store=None, timeout_seconds:int=1800, poll_seconds:int=5, show_progress:bool=True, save_as:str=None):
+def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=None, paper_store=None, timeout_seconds:int=None, poll_seconds:int=5, show_progress:bool=True, save_as:str=None):
     # Fetch full text for a list of candidates (anything with a corpus_id; a title is optional),
     # returning papers in the shape PaperImport.import_papers() does.  Each paper is a
     # download plus an OCR conversion, so this is the slow, paid step; max_papers=None fetches all.
     # Fetched PDFs are converted with Mistral OCR (MISTRAL_API_KEY); without a key a paper stays
     # metadata-only, and only papers with full text are returned.
+    #
+    # The papers are looked up on Semantic Scholar in one batch request, then downloaded and
+    # converted on several threads.  timeout_seconds=None waits until every paper has finished:
+    # each step has its own limit (the lookup's patience with refusals, and each paper's download and
+    # conversion).  A paper that timed out, or that Semantic Scholar kept refusing to look up, is
+    # counted in num_to_retry; calling fetch_papers() again in the same project tries it again.
     Config.ensure_initialized()
     if (max_papers is None):
         max_papers = len(candidates)
@@ -166,7 +172,7 @@ def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=No
     start_time = time.time()
     keys = []
     num_reported = 0
-    while ((time.time() - start_time) < timeout_seconds):
+    while (timeout_seconds is None) or ((time.time() - start_time) < timeout_seconds):
         keys = []
         for request_id in request_ids:
             key = paper_store.is_paper_request_complete(request_id)
@@ -184,8 +190,11 @@ def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=No
     # Collect them in the shape the extraction stages expect
     papers = []
     num_without_text = 0
+    to_retry = []
     for key in keys:
         record = paper_store.get_paper_by_key(key) or {}
+        if (record.get("retryable")):
+            to_retry.append(record)
         markdown = paper_store.get_paper_text_by_key(key)
         if (markdown is None) or (len(str(markdown).strip()) == 0):
             num_without_text += 1
@@ -208,6 +217,10 @@ def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=No
 
     if (show_progress):
         print("Pipeline.fetch_papers(): " + str(len(papers)) + " paper(s) with full text" + (" (" + str(num_without_text) + " had metadata only)" if (num_without_text > 0) else ""), flush=True)
+        if (len(to_retry) > 0):
+            reasons = sorted(set(str(r.get("reason")) for r in to_retry))
+            details = [r.get("detail") for r in to_retry if r.get("detail")]
+            print("Pipeline.fetch_papers(): " + str(len(to_retry)) + " paper(s) could not be fetched for now (" + ", ".join(reasons) + "); fetch_papers() in this project tries them again" + ((". " + details[0]) if details else ""), flush=True)
         if (len(keys) < len(request_ids)):
             print("Pipeline.fetch_papers(): WARNING: " + str(len(request_ids) - len(keys)) + " paper(s) did not finish within " + str(timeout_seconds) + "s -- raise timeout_seconds, or carry on with what arrived", flush=True)
 
@@ -218,6 +231,7 @@ def fetch_papers(candidates:list, max_papers:int=None, paper_search_query:str=No
         "num_candidates": len(candidates),
         "num_requested": len(request_ids),
         "num_with_full_text": len(papers),
+        "num_to_retry": len(to_retry),
         "paper_store": paper_store,
     }
 

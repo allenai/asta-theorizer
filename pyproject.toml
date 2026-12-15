@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "asta-theorizer"
-version = "0.2.0"
+version = "0.2.1"
 description = "A Python library that generates literature-grounded scientific theories from a corpus of papers: import, extract, theorize, export"
 readme = "PYPI.md"
 requires-python = ">=3.12"

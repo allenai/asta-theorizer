@@ -169,27 +169,6 @@ def read_metadata_from_text(paper_text:str, model_str:str=None, head_characters:
     return packed
 
 
-# The interval comes from Config, which reads the S2_RATE_LIMIT environment variable.  Throttle is
-# per-domain, so this does not slow anything else down.  Note that find_paper_by_title() also sleeps
-# one second per call in the calling thread, so the lookup pass needs a few workers to reach the
-# configured rate at all.
-S2_API_HOST = "https://api.semanticscholar.org"
-
-_s2_throttle = None
-_s2_throttle_interval = None
-
-
-def get_s2_throttle():
-    # Rebuilt if the setting changed, so S2_RATE_LIMIT can be set after the module was imported.
-    global _s2_throttle, _s2_throttle_interval
-
-    interval = Config.get_s2_seconds_between_requests()
-    if (_s2_throttle is None) or (interval != _s2_throttle_interval):
-        _s2_throttle = Legacy.Throttle(interval)
-        _s2_throttle_interval = interval
-
-    return _s2_throttle
-
 
 def make_semantic_scholar_client():
     # Always pass the key.  Without it the client is unauthenticated and Semantic Scholar returns
@@ -209,10 +188,8 @@ def complete_metadata_from_semantic_scholar(metadata:dict, semantic_scholar=None
         semantic_scholar = make_semantic_scholar_client()
 
     try:
-        # Semantic Scholar rate-limits by IP, and returns 429 when several requests arrive at once.
-        # Throttle reserves a slot per caller and sleeps outside its lock, so workers queue up
-        # rather than all retrying into the same limit.
-        get_s2_throttle().wait(S2_API_HOST)
+        # The client takes turns with every other Semantic Scholar request (S2_RATE_LIMIT apart)
+        # and waits out refusals itself (src/SemanticScholar.py)
         response = semantic_scholar.find_paper_by_title(str(title))
     except Exception as e:
         return {"matched": False, "reason": "Semantic Scholar lookup failed: " + str(e), "metadata": metadata}
